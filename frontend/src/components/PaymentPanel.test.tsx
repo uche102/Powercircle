@@ -3,7 +3,7 @@ import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VarialWalletProvider } from '../lib/varialWalletContext';
-import type { ConnectionRequest, Payment, PaymentStatus } from '../lib/types';
+import type { ConnectionRequest, Payment, PaymentStatus, Provider } from '../lib/types';
 import { PaymentPanel } from './PaymentPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -25,6 +25,7 @@ vi.mock('../lib/varialWallet', () => ({
 
 const PASSPHRASE = 'Test SDF Network ; September 2015';
 const ADDRESS = 'GCTESTNETPUBLICKEY';
+const ADDRESS_B = 'GDSECONDTESTNETPUBLICKEY';
 const PROVIDER_ADDRESS = 'GPPROVIDERCONFIGUREDPUBLICKEY';
 const HASH = 'a'.repeat(64);
 const EXPLORER_URL = `https://stellar.expert/explorer/testnet/tx/${HASH}`;
@@ -34,6 +35,14 @@ const request: ConnectionRequest = {
   providerId: 'provider-1', providerName: 'Test Provider', planId: 'plan-1', planName: 'Test plan',
   state: 'Enugu', city: 'Enugu', address: 'Test address', status: 'Accepted',
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const directProvider: Provider = {
+  id: 'provider-1', userId: 'provider-user-1', name: 'Test Provider', description: 'Test provider',
+  category: 'Solar', verification: 'Verified (platform)', regulatoryNote: 'Demonstration only',
+  serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [], plans: [], requirements: [],
+  residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_ADDRESS,
+  rating: 5, reviewCount: 1, demo: true,
 };
 
 function payment(status: PaymentStatus): Payment {
@@ -132,6 +141,43 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.textContent).toContain('Review before signing');
     expect(container.textContent).toContain(PROVIDER_ADDRESS);
     expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a prepared transaction when the wallet account changes', async () => {
+    mocks.api.mockResolvedValue(prepared);
+    await connectAndPrepare();
+    expect(container.textContent).toContain('Review before signing');
+
+    await click(container.querySelector('button[aria-label="Open VARIAL wallet menu"]')!);
+    mocks.connectVarialWallet.mockResolvedValue({ address: ADDRESS_B, network: 'TESTNET', networkPassphrase: PASSPHRASE });
+    await click(button('Reconnect / switch in VARIAL'));
+
+    expect(button('Prepare Testnet payment')).toBeTruthy();
+    expect(container.textContent).not.toContain('Review before signing');
+  });
+
+  it('initiates a direct provider payment without a request or browser destination', async () => {
+    const directPrepared = {
+      ...prepared,
+      payment: {
+        ...prepared.payment, requestId: undefined, planId: undefined, planName: undefined,
+        paymentType: 'direct' as const, amountNGN: null, providerName: directProvider.name,
+      },
+    };
+    mocks.api.mockResolvedValue(directPrepared);
+    await render(<VarialWalletProvider><PaymentPanel provider={directProvider} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    await click(button('Connect VARIAL Wallet'));
+    await click(button('Prepare Testnet payment'));
+
+    const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
+    expect(body).toEqual({ providerId: directProvider.id, source: ADDRESS, amountAsset: '1' });
+    expect(body).not.toHaveProperty('requestId');
+    expect(body).not.toHaveProperty('destination');
+    expect(container.textContent).toContain('Direct provider payment');
+    expect(container.textContent).toContain('Solar');
+    expect(container.textContent).toContain('Verified (platform)');
+    expect(container.textContent).toContain('Enugu: Enugu');
+    expect(container.textContent).toContain(PROVIDER_ADDRESS);
   });
 
   it('shows review details before signing and renders verified hash and Explorer link', async () => {

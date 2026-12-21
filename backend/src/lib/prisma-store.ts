@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError } from './errors.js';
 import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
+import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
@@ -28,7 +29,7 @@ const iso = (value: Date | string) => value instanceof Date ? value.toISOString(
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
 const providerInclude = { user: true, serviceAreas: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
-const paymentInclude = { consumer: { include: { user: true } }, provider: true, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
+const paymentInclude = { consumer: { include: { user: true } }, provider: { include: { serviceAreas: true } }, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
 
 function userFromRecord(record: any): User {
   return {
@@ -91,11 +92,16 @@ function sorobanInvocationFromRecord(record: any): SorobanInvocation {
 }
 function paymentFromRecord(record: any): Payment {
   return {
-    id: record.id, requestId: record.requestId,
+    id: record.id, requestId: record.requestId ?? undefined,
     planId: record.planId ?? record.request?.planId ?? record.plan?.id,
     planName: record.planName ?? record.request?.plan?.name ?? record.plan?.name,
+    paymentType: record.paymentType === 'direct' ? 'direct' : 'request',
+    providerName: record.provider?.name ?? record.providerName,
+    providerCategory: record.provider?.category ? categoryFromDb[record.provider.category as keyof typeof categoryFromDb] : undefined,
+    providerVerification: record.provider?.verification ? verificationFromDb[record.provider.verification as keyof typeof verificationFromDb] : undefined,
+    providerServiceAreas: record.provider ? providerFromRecord(record.provider).serviceAreas : undefined,
     consumerId: record.consumer.userId, providerId: record.providerId,
-    amountNGN: record.amountNGN, asset: record.asset, amountAsset: record.amountAsset,
+    amountNGN: record.amountNGN ?? null, asset: record.asset, amountAsset: record.amountAsset,
     status: paymentFromDb[record.status as keyof typeof paymentFromDb], network: record.network, demo: record.demo,
     stellarTxHash: record.stellar?.txHash, stellarPreparedHash: record.stellarPreparedHash ?? undefined, stellarAccount: record.stellarSource ?? undefined,
     stellarSource: record.stellarSource ?? undefined, stellarDestination: record.stellarDestination ?? undefined,
@@ -391,7 +397,7 @@ export class PrismaStore implements Store {
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
     const record = await this.payableRequest(input.consumer, input.requestId);
-    const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: paymentInclude });
+    const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: paymentInclude });
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${created.id}; no blockchain transaction`);
     return paymentFromRecord(created);
   }
@@ -399,7 +405,27 @@ export class PrismaStore implements Store {
     const record = await this.payableRequest(input.consumer, input.requestId);
     if (!record.provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, planId: record.planId, planName: record.plan.name, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: paymentInclude });
+    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: paymentInclude });
+    return paymentFromRecord(created);
+  }
+  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
+    const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
+    if (!providerRecord) throw new DomainError('Provider not found.', 404);
+    const provider = providerFromRecord(providerRecord);
+    if (!provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
+    normalizeStellarAmount(input.amountAsset);
+    const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
+    if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+    const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    const created = await this.db.payment.create({ data: {
+      id: paymentId, requestId: null, planId: null, planName: null, paymentType: 'direct',
+      consumerId: consumer.id, providerId: provider.id, amountNGN: null,
+      asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+    }, include: paymentInclude });
     return paymentFromRecord(created);
   }
   async updatePayment(paymentId: string, input: PaymentUpdate): Promise<Payment> {

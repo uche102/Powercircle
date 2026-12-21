@@ -35,7 +35,19 @@ export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'R
 export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });
 export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });
 export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
-export const stellarPrepareSchema = z.object({ requestId: z.string().min(1), source: stellarAddress, amountAsset: stellarAmount, paymentId: z.string().min(1).optional() });
+export const stellarPrepareSchema = z.object({
+  requestId: z.string().min(1).optional(),
+  providerId: z.string().min(1).optional(),
+  source: stellarAddress,
+  amountAsset: stellarAmount,
+  paymentId: z.string().min(1).optional(),
+}).strict().superRefine((value, ctx) => {
+  // A destination is never a client-supplied routing field. The backend looks
+  // up the selected provider and snapshots its configured public key instead.
+  if (Boolean(value.requestId) === Boolean(value.providerId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide exactly one of requestId or providerId.' });
+  }
+});
 export const stellarSubmitSchema = z.object({ signedXdr: z.string().min(10).max(100000) });
 export const sorobanRecordSchema = z.object({
   status: z.enum(['Pending', 'Submitted', 'Verification pending', 'Verified', 'Failed', 'Refunded']),

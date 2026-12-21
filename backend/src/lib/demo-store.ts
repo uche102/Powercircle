@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
 import { DomainError } from './errors.js';
 import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
+import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
@@ -64,7 +65,7 @@ export class DemoStore implements Store {
     this.requests.set(pending.id, pending);
     this.requests.set(active.id, active);
     this.subscriptions.set('demo-subscription-active', { id: 'demo-subscription-active', requestId: active.id, consumerId: active.consumerId, providerId: active.providerId, planName: active.planName, status: 'Active', startedAt: active.updatedAt });
-    this.payments.set('demo-payment-recorded', { id: 'demo-payment-recorded', requestId: active.id, planId: active.planId, planName: active.planName, consumerId: active.consumerId, providerId: active.providerId, amountNGN: 5000, asset: 'DEMO-NGN', amountAsset: '5000 DEMO-NGN', status: 'Demo recorded', network: 'demo', demo: true, createdAt: '2026-03-09T10:00:00.000Z' });
+    this.payments.set('demo-payment-recorded', { id: 'demo-payment-recorded', requestId: active.id, planId: active.planId, planName: active.planName, paymentType: 'request', providerName: 'GreenGrid Demo', consumerId: active.consumerId, providerId: active.providerId, amountNGN: 5000, asset: 'DEMO-NGN', amountAsset: '5000 DEMO-NGN', status: 'Demo recorded', network: 'demo', demo: true, createdAt: '2026-03-09T10:00:00.000Z' });
     this.audits.push({ id: 'demo-audit-seed', actor: 'System', action: 'Demo data seeded', detail: 'Fictional marketplace records; no real provider or supply claim.', createdAt: now() });
   }
 
@@ -223,7 +224,13 @@ export class DemoStore implements Store {
     if (user.role === 'consumer') result = result.filter((item) => item.consumerId === user.id);
     if (user.role === 'provider') result = result.filter((item) => item.providerId === user.providerId);
     return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((payment) => ({
-      ...payment, soroban: this.sorobanRecords.get(payment.id) ? clone(this.sorobanRecords.get(payment.id)!) : undefined,
+      ...payment,
+      providerName: this.providers.get(payment.providerId)?.name ?? payment.providerName,
+      providerCategory: this.providers.get(payment.providerId)?.category,
+      providerVerification: this.providers.get(payment.providerId)?.verification,
+      providerServiceAreas: this.providers.get(payment.providerId)?.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
+      paymentType: payment.paymentType ?? (payment.requestId ? 'request' : 'direct'),
+      soroban: this.sorobanRecords.get(payment.id) ? clone(this.sorobanRecords.get(payment.id)!) : undefined,
     })));
   }
   async findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined> {
@@ -246,7 +253,15 @@ export class DemoStore implements Store {
   private async findPaymentById(paymentId: string): Promise<Payment | undefined> {
     const payment = this.payments.get(paymentId);
     if (!payment) return undefined;
-    return clone({ ...payment, soroban: this.sorobanRecords.get(paymentId) ? clone(this.sorobanRecords.get(paymentId)!) : undefined });
+    return clone({
+      ...payment,
+      providerName: this.providers.get(payment.providerId)?.name ?? payment.providerName,
+      providerCategory: this.providers.get(payment.providerId)?.category,
+      providerVerification: this.providers.get(payment.providerId)?.verification,
+      providerServiceAreas: this.providers.get(payment.providerId)?.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
+      paymentType: payment.paymentType ?? (payment.requestId ? 'request' : 'direct'),
+      soroban: this.sorobanRecords.get(paymentId) ? clone(this.sorobanRecords.get(paymentId)!) : undefined,
+    });
   }
   async findSorobanInvocation(paymentId: string, invocationHash: string): Promise<SorobanInvocation | undefined> {
     const invocation = this.sorobanInvocations.get(invocationHash);
@@ -340,8 +355,8 @@ export class DemoStore implements Store {
     return { request, provider, plan };
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
-    const { request, plan } = await this.payableRequest(input.consumer, input.requestId);
-    const payment: Payment = { id: id('payment'), requestId: request.id, planId: plan.id, planName: plan.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now(), updatedAt: now() };
+    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
+    const payment: Payment = { id: id('payment'), requestId: request.id, planId: plan.id, planName: plan.name, paymentType: 'request', providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now(), updatedAt: now() };
     this.payments.set(payment.id, payment);
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${payment.id}; no blockchain transaction`);
     return clone(payment);
@@ -350,7 +365,28 @@ export class DemoStore implements Store {
     const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
     if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const payment: Payment = { id: paymentId, requestId: request.id, planId: plan.id, planName: plan.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now() };
+    const payment: Payment = { id: paymentId, requestId: request.id, planId: plan.id, planName: plan.name, paymentType: 'request', providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now() };
+    this.payments.set(payment.id, payment);
+    return clone(payment);
+  }
+  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
+    const provider = this.providers.get(input.providerId);
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
+    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
+    normalizeStellarAmount(input.amountAsset);
+    const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    const payment: Payment = {
+      id: paymentId, paymentType: 'direct', providerName: provider.name,
+      providerCategory: provider.category, providerVerification: provider.verification,
+      providerServiceAreas: provider.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
+      consumerId: input.consumer.id, providerId: provider.id, amountNGN: null,
+      asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: provider.stellarPublicKey,
+      stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now(),
+    };
     this.payments.set(payment.id, payment);
     return clone(payment);
   }

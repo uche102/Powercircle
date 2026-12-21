@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { DashboardShell } from '../components/DashboardShell';
+import { PaymentPanel } from '../components/PaymentPanel';
 import { EmptyState, ErrorState, Loading, PageHeader, StatCard, StatusBadge } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { api, formatDate, formatNGN, json } from '../lib/api';
-import type { Payment, PaymentStatus, SorobanInvocationView } from '../lib/types';
+import type { Payment, PaymentStatus, Provider, SorobanInvocationView } from '../lib/types';
 
 interface ReconcileResult {
   payment: Payment;
@@ -15,6 +16,8 @@ interface SorobanResult { payment: Payment; message?: string; }
 interface HistoryResult { invocations: SorobanInvocationView[]; }
 
 const stellarExplorer = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+const isDirectPayment = (payment: Payment) => payment.paymentType === 'direct' || !payment.requestId;
+const providerLocations = (payment: Payment) => payment.providerServiceAreas?.map((area) => `${area.state}: ${area.cities.join(', ')}`).join(' · ') || 'Location not recorded';
 
 export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }) {
   const { user } = useAuth();
@@ -27,6 +30,10 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
   const [histories, setHistories] = useState<Record<string, SorobanInvocationView[]>>({});
   const [historyOpen, setHistoryOpen] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [directProviderId, setDirectProviderId] = useState('');
+  const [providersLoading, setProvidersLoading] = useState(false);
+  const [providersError, setProvidersError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -42,6 +49,16 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
       .then((result) => setSorobanConfigured(Boolean(result.soroban?.writeConfigured)))
       .catch(() => setSorobanConfigured(false));
   }, []);
+  useEffect(() => {
+    if (user?.role !== 'consumer') return;
+    let active = true;
+    setProvidersLoading(true); setProvidersError('');
+    api<{ providers: Provider[] }>('/providers')
+      .then((result) => { if (active) setProviders(result.providers); })
+      .catch((reason) => { if (active) setProvidersError(reason instanceof Error ? reason.message : 'Providers could not be loaded.'); })
+      .finally(() => { if (active) setProvidersLoading(false); });
+    return () => { active = false; };
+  }, [user?.role]);
 
   const updatePayment = (updated: Payment) => setPayments((current) => current.map((item) => item.id === updated.id ? updated : item));
   const reconcile = async (payment: Payment, combined = false) => {
@@ -77,10 +94,17 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
 
   if (!user) return <Navigate to="/signin" replace />;
   if (user.role !== role) return <Navigate to={user.role === 'admin' ? '/admin' : user.role === 'provider' ? '/provider' : '/dashboard'} replace />;
+  const directProvider = providers.find((provider) => provider.id === directProviderId);
   const unresolved = (status: PaymentStatus) => ['Pending', 'Submitted', 'Verification pending', 'Failed'].includes(status);
   const dualVerified = payments.filter((payment) => payment.status === 'Verified' && payment.soroban?.status === 'Verified').length;
   return <DashboardShell>
     <PageHeader eyebrow={role === 'consumer' ? 'Payments & transaction history' : 'Provider transactions'} title={role === 'consumer' ? 'Payment records' : 'Customer transactions'} description="Demo records, Horizon transactions, and Soroban contract references are deliberately separated. A verified transaction is not proof of electricity delivery or naira settlement." />
+    {role === 'consumer' && <section className="card mb-6 p-5" aria-label="Direct Testnet payment">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-bold text-forest-900">Direct Testnet payment</h2><p className="mt-1 text-xs leading-5 text-slate-500">Pay a provider directly without an accepted connection request. The backend uses the provider’s configured destination; no naira conversion or settlement is created.</p></div><span className="badge bg-emerald-100 text-emerald-800">Stellar Testnet only</span></div>
+      <div className="mt-4 max-w-xl"><label className="label" htmlFor="direct-payment-provider">Provider</label><select id="direct-payment-provider" className="input" value={directProviderId} disabled={providersLoading} onChange={(event) => setDirectProviderId(event.target.value)}><option value="">Choose a provider</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} · {provider.category}{provider.stellarPublicKey ? '' : ' (destination not configured)'}</option>)}</select></div>
+      {providersLoading && <p className="mt-3 text-xs text-slate-500">Loading providers…</p>}{providersError && <p className="mt-3 rounded-lg bg-red-50 p-3 text-xs text-red-700" role="alert">{providersError}</p>}
+      {directProvider ? <PaymentPanel key={directProvider.id} provider={directProvider} onRefresh={load} /> : !providersLoading && !providersError && <p className="mt-3 text-xs leading-5 text-slate-500">Select a provider to review its category, locations, verification status and configured Testnet receiving address.</p>}
+    </section>}
     {notice && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800" role="status">{notice}</p>}
     {loading ? <Loading label="Loading payment records…" /> : error && !payments.length ? <ErrorState message={error} retry={load} /> : <>
       {error && <p className="mb-4 rounded-xl bg-red-50 p-3 text-xs text-red-700" role="alert">{error}</p>}
@@ -89,22 +113,22 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
         <StatCard label="Demo records" value={payments.filter((payment) => payment.demo).length} detail="No blockchain payment" />
         <StatCard label="Pending / uncertain / failed" value={payments.filter((payment) => unresolved(payment.status)).length} detail="Not proof of delivery" />
       </div>
-      {payments.length ? <div className="card overflow-x-auto"><table className="w-full min-w-[1150px] text-left text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-400"><tr><th className="px-5 py-4">Reference</th><th className="px-5 py-4">Plan / request</th><th className="px-5 py-4">Amount</th><th className="px-5 py-4">Network / asset</th><th className="px-5 py-4">Payment status</th><th className="px-5 py-4">Soroban reference / history</th><th className="px-5 py-4">Date</th>{role === 'consumer' && <th className="px-5 py-4">Chain checks</th>}</tr></thead><tbody className="divide-y divide-slate-100">{payments.map((payment) => {
+      {payments.length ? <div className="card overflow-x-auto"><table className="w-full min-w-[1150px] text-left text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-400"><tr><th className="px-5 py-4">Reference</th><th className="px-5 py-4">Provider / request</th><th className="px-5 py-4">Amount</th><th className="px-5 py-4">Network / asset</th><th className="px-5 py-4">Payment status</th><th className="px-5 py-4">Soroban reference / history</th><th className="px-5 py-4">Date</th>{role === 'consumer' && <th className="px-5 py-4">Chain checks</th>}</tr></thead><tbody className="divide-y divide-slate-100">{payments.map((payment) => {
         const canCheck = role === 'consumer' && Boolean(payment.stellarTxHash) && payment.status !== 'Refunded';
-        const canRecordSoroban = role === 'consumer' && sorobanConfigured && !payment.demo && Boolean(payment.stellarTxHash) && !payment.soroban;
-        const canCheckBoth = canCheck && Boolean(payment.soroban);
+        const canRecordSoroban = role === 'consumer' && sorobanConfigured && !payment.demo && !isDirectPayment(payment) && Boolean(payment.stellarTxHash) && !payment.soroban;
+        const canCheckBoth = canCheck && !isDirectPayment(payment) && Boolean(payment.soroban);
         const history = histories[payment.id];
         return <tr key={payment.id} className="align-top">
           <td className="px-5 py-4"><p className="font-mono text-xs font-bold text-forest-800">{payment.id}</p>{payment.stellarTxHash && <a className="mt-1 block max-w-44 break-all font-mono text-[10px] leading-4 text-forest-600 hover:underline" href={stellarExplorer(payment.stellarTxHash)} target="_blank" rel="noreferrer" title={payment.stellarTxHash}>Horizon {payment.stellarTxHash} ↗</a>}</td>
-          <td className="px-5 py-4"><p className="text-xs font-semibold text-slate-700">{payment.planName}</p><p className="mt-1 font-mono text-[10px] text-slate-400">{payment.requestId}</p></td>
-          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : `${payment.amountAsset} XLM`}</p><p className="mt-1 text-xs text-slate-400">{payment.demo ? `${formatNGN(payment.amountNGN)} · demo only` : `${formatNGN(payment.amountNGN)} plan reference · simulated Testnet value`}</p></td>
-          <td className="px-5 py-4 text-xs text-slate-600">{payment.demo ? 'Demo only' : 'Stellar Testnet · simulated value'}<br />{payment.asset}</td>
-          <td className="px-5 py-4"><StatusBadge status={payment.status} />{payment.demo && <p className="mt-1 text-[10px] text-amber-600">Not verified on-chain</p>}{payment.status === 'Verification pending' && <p className="mt-1 text-[10px] text-amber-600">Outcome unknown; not verified</p>}</td>
-          <td className="px-5 py-4">{payment.soroban ? <><StatusBadge status={payment.soroban.status} /><p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-500" title={payment.soroban.reference}>{payment.soroban.reference}</p>{payment.soroban.invocationHash && <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={stellarExplorer(payment.soroban.invocationHash)} target="_blank" rel="noreferrer">Soroban invocation {payment.soroban.invocationHash.slice(0, 10)}… ↗</a>}<button className="mt-2 text-[11px] font-bold text-forest-700 hover:underline" onClick={() => toggleHistory(payment)}>{historyOpen === payment.id ? 'Hide invocation history' : 'View invocation history'}</button>{historyOpen === payment.id && <div className="mt-2 max-w-64 rounded-lg bg-slate-50 p-2 text-[10px] leading-4 text-slate-600">{historyLoading === payment.id ? 'Loading…' : history?.length ? history.map((invocation) => <div key={invocation.id} className="mb-2 border-b border-slate-200 pb-2 last:border-0"><p className="font-bold">{invocation.status}{invocation.requestedStatus ? ` · requested ${invocation.requestedStatus}` : ''}</p><p className="break-all font-mono">{invocation.invocationHash}</p><p>{formatDate(invocation.createdAt)}{invocation.ledger ? ` · ledger ${invocation.ledger}` : ''}</p>{invocation.error && <p className="text-red-600">{invocation.error}</p>}</div>) : <p>No Soroban invocations recorded.</p>}</div>}</> : <span className="text-xs text-slate-400">Not recorded</span>}</td>
-          <td className="px-5 py-4 text-xs text-slate-500">{formatDate(payment.updatedAt || payment.createdAt)}</td>
+          <td className="px-5 py-4"><p className="text-xs font-semibold text-slate-700">{isDirectPayment(payment) ? payment.providerName || 'Direct provider' : payment.planName}</p><p className="mt-1 font-mono text-[10px] text-slate-400">{isDirectPayment(payment) ? `Direct payment · ${payment.providerId}` : `${payment.planName ?? 'Plan'} · ${payment.requestId}`}</p>{isDirectPayment(payment) && <div className="mt-2 max-w-52 text-[10px] leading-4 text-slate-500"><p>{payment.providerCategory || 'Provider category not recorded'}</p><p>{payment.providerVerification || 'Verification not recorded'}</p><p>{providerLocations(payment)}</p>{payment.stellarDestination && <p className="mt-1 break-all font-mono">To {payment.stellarDestination}</p>}</div>}</td>
+          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : `${payment.amountAsset} XLM`}</p><p className="mt-1 text-xs text-slate-400">{payment.demo ? `${formatNGN(payment.amountNGN)} · demo only` : isDirectPayment(payment) ? 'Direct Testnet payment · no naira reference' : payment.amountNGN != null ? `${formatNGN(payment.amountNGN)} plan reference · simulated Testnet value` : 'No naira reference · simulated Testnet value'}</p></td>
+          <td className="px-5 py-4 text-xs text-slate-600">{payment.demo ? 'Demo only' : 'Stellar Testnet · simulated value'}<br />{payment.asset}{payment.stellarSource && <span className="mt-1 block max-w-44 break-all font-mono text-[10px] text-slate-400">From {payment.stellarSource}</span>}</td>
+          <td className="px-5 py-4"><StatusBadge status={payment.status} /><p className="mt-1 text-[10px] text-slate-500">{payment.demo ? 'Demo — no chain verification' : payment.status === 'Verified' ? 'Horizon verified' : payment.status === 'Failed' ? 'Failed — not verified' : ['Pending', 'Submitted', 'Verification pending'].includes(payment.status) ? 'Pending / outcome not verified' : 'Not chain verified'}</p>{payment.soroban && <p className="mt-1 text-[10px] text-slate-500">Soroban: {payment.soroban.status}{payment.soroban.status === 'Verified' ? ' (contract record only)' : ''}</p>}</td>
+          <td className="px-5 py-4">{payment.soroban ? <><StatusBadge status={payment.soroban.status} /><p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-500" title={payment.soroban.reference}>{payment.soroban.reference}</p>{payment.soroban.invocationHash && <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={stellarExplorer(payment.soroban.invocationHash)} target="_blank" rel="noreferrer">Soroban invocation {payment.soroban.invocationHash.slice(0, 10)}… ↗</a>}<button className="mt-2 text-[11px] font-bold text-forest-700 hover:underline" onClick={() => toggleHistory(payment)}>{historyOpen === payment.id ? 'Hide invocation history' : 'View invocation history'}</button>{historyOpen === payment.id && <div className="mt-2 max-w-64 rounded-lg bg-slate-50 p-2 text-[10px] leading-4 text-slate-600">{historyLoading === payment.id ? 'Loading…' : history?.length ? history.map((invocation) => <div key={invocation.id} className="mb-2 border-b border-slate-200 pb-2 last:border-0"><p className="font-bold">{invocation.status}{invocation.requestedStatus ? ` · requested ${invocation.requestedStatus}` : ''}</p><p className="break-all font-mono">{invocation.invocationHash}</p><p>{formatDate(invocation.createdAt)}{invocation.ledger ? ` · ledger ${invocation.ledger}` : ''}</p>{invocation.error && <p className="text-red-600">{invocation.error}</p>}</div>) : <p>No Soroban invocations recorded.</p>}</div>}</> : <span className="text-xs text-slate-400">{isDirectPayment(payment) ? 'Request-linked only' : 'Not recorded'}</span>}</td>
+          <td className="px-5 py-4 text-xs text-slate-500"><p>Created {formatDate(payment.createdAt)}</p>{payment.updatedAt && <p className="mt-1 text-[10px] text-slate-400">Updated {formatDate(payment.updatedAt)}</p>}</td>
           {role === 'consumer' && <td className="px-5 py-4"><div className="flex max-w-44 flex-col gap-2">{canCheck && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment)}>{checking === payment.id ? 'Checking…' : 'Check Horizon'}</button>}{canCheckBoth && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment, true)}>{checking === payment.id ? 'Checking…' : 'Check Horizon + Soroban'}</button>}{canRecordSoroban && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => recordSoroban(payment)}>{checking === payment.id ? 'Submitting…' : 'Record Soroban reference'}</button>}{!canCheck && !canRecordSoroban && <span className="text-xs text-slate-400">—</span>}</div></td>}
         </tr>;
-      })}</tbody></table></div> : <EmptyState title="No payment records yet"><p>Payment options appear on accepted or active connection requests.</p></EmptyState>}
+      })}</tbody></table></div> : <EmptyState title="No payment records yet"><p>Payment records appear after a request-linked demo/Testnet payment or a direct provider Testnet payment.</p></EmptyState>}
       <div className="mt-5 rounded-xl bg-amber-50 p-4 text-xs leading-5 text-amber-900"><strong>Important:</strong> Demo records are not payments. Stellar Testnet values are simulated and have no naira settlement value. Horizon verification confirms a chain transaction only; Soroban verification confirms only its contract record. Neither confirms provider receipt outside the chain or electricity delivery. “Verification pending” means the outcome is unknown, not failed.</div>
     </>}
   </DashboardShell>;

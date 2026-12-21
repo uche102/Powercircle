@@ -54,6 +54,12 @@ function canonicalAmountMatches(actual: string, expected: string): boolean {
 
 function validatePaymentRouting(payment: Payment) {
   if (payment.demo || payment.network !== 'testnet' || payment.asset !== 'XLM') throw new DomainError('This record is not an optional Stellar Testnet XLM payment.', 409);
+  if (payment.paymentType === 'direct' && (payment.requestId || payment.planId || payment.planName || payment.amountNGN != null)) {
+    throw new DomainError('Direct payments cannot contain a request/plan snapshot or naira amount.', 409);
+  }
+  if (payment.paymentType !== 'direct' && !payment.requestId) {
+    throw new DomainError('Request-linked payments require their original request ID.', 409);
+  }
   if (!payment.stellarSource || !payment.stellarDestination || !payment.stellarMemo) throw new DomainError('Payment is missing Stellar routing details.', 409);
   validateAddress(payment.stellarSource, 'Consumer address');
   validateAddress(payment.stellarDestination, 'Provider address');

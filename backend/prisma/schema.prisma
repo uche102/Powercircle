@@ -213,15 +213,16 @@ model Subscription {
 
 model Payment {
   id             String            @id @default(cuid())
-  requestId      String
-  request        ConnectionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId      String?
+  request        ConnectionRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
   planId         String?
   plan           PricingPlan?      @relation(fields: [planId], references: [id])
   consumerId     String
   consumer       ConsumerProfile   @relation(fields: [consumerId], references: [id])
   providerId     String
   provider       ProviderProfile   @relation(fields: [providerId], references: [id])
-  amountNGN      Int
+  paymentType    String             @default("request")
+  amountNGN      Int?
   asset          String
   amountAsset    String
   status         PaymentStatus     @default(PENDING)

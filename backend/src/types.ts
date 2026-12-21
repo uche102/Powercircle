@@ -116,15 +116,23 @@ export interface Subscription {
   status: 'Active' | 'Paused' | 'Ended';
   startedAt: string;
 }
+export type PaymentType = 'request' | 'direct';
+
 export interface Payment {
   id: string;
-  requestId: string;
-  /** Immutable snapshots of the request's selected plan. */
-  planId: string;
-  planName: string;
+  /** Request-linked payments retain their original request and plan snapshots. */
+  requestId?: string;
+  planId?: string;
+  planName?: string;
+  /** Direct payments have no request/plan and no naira-denominated amount. */
+  paymentType?: PaymentType;
+  providerName?: string;
+  providerCategory?: ProviderCategory;
+  providerVerification?: VerificationStatus;
+  providerServiceAreas?: ServiceArea[];
   consumerId: string;
   providerId: string;
-  amountNGN: number;
+  amountNGN: number | null;
   asset: string;
   amountAsset: string;
   status: PaymentStatus;
@@ -237,6 +245,7 @@ export interface Store {
   }): Promise<SorobanRecord>;
   createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment>;
   createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment>;
+  createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment>;
   updatePayment(id: string, input: PaymentUpdate): Promise<Payment>;
   listReviews(providerId: string): Promise<Review[]>;
   createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review>;

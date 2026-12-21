@@ -1,36 +1,115 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useVarialWallet } from '../lib/varialWalletContext';
 
 function errorMessage(reason: unknown) {
   return reason instanceof Error ? reason.message : 'VARIAL could not be connected. Please try again.';
 }
 
-/** An explicit, public-key-only VARIAL connection action for consumers. */
+function shortAddress(address: string) {
+  return address.length > 14 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
+}
+
+/** A compact, reusable public-key-only VARIAL wallet control. */
 export function WalletConnectButton({ showAddress = false }: { showAddress?: boolean }) {
-  const { wallet, connecting, connect } = useVarialWallet();
+  const { wallet, connecting, disconnecting, error: walletError, connect, disconnect, refresh } = useVarialWallet();
   const [error, setError] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+    setCopied(false);
+  }, [wallet?.address]);
 
   const connectWallet = async () => {
     setError('');
+    setMenuOpen(false);
     try { await connect(); }
     catch (reason) { setError(errorMessage(reason)); }
   };
 
+  const refreshWallet = async () => {
+    setError('');
+    setMenuOpen(false);
+    try { await refresh(); }
+    catch (reason) { setError(errorMessage(reason)); }
+  };
+
+  const disconnectWallet = async () => {
+    setError('');
+    setMenuOpen(false);
+    try { await disconnect(); }
+    catch (reason) { setError(errorMessage(reason)); }
+  };
+
+  const copyAddress = async () => {
+    if (!wallet) return;
+    setError('');
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard access is unavailable.');
+      await navigator.clipboard.writeText(wallet.address);
+      setCopied(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not copy the address.');
+    }
+  };
+
   if (wallet) {
-    if (showAddress) return <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4" aria-label="VARIAL wallet connected">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-bold text-emerald-900">VARIAL connected</p>
-        <span className="badge bg-emerald-100 text-emerald-800">Stellar Testnet</span>
+    return <div className="relative min-w-0" ref={menuRef}>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="inline-flex min-w-0 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-left text-xs font-bold text-emerald-900 shadow-sm hover:bg-emerald-100"
+          aria-label="Open VARIAL wallet menu"
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <span>VARIAL</span>
+          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-800">Testnet</span>
+          <span className="font-mono text-[11px] font-semibold" title={wallet.address}>{shortAddress(wallet.address)}</span>
+        </button>
+        {showAddress && <span className="text-[11px] font-semibold text-emerald-700">Connected</span>}
       </div>
-      <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Wallet address</p>
-      <p className="mt-1 break-all font-mono text-xs leading-5 text-emerald-900">{wallet.address}</p>
-      <p className="mt-2 text-[11px] leading-4 text-emerald-700">Network: Stellar Testnet. Connecting does not sign or submit a transaction.</p>
-      <button type="button" className="mt-3 text-xs font-bold text-emerald-800 underline" disabled={connecting} onClick={() => { void connectWallet(); }}>{connecting ? 'Checking VARIAL…' : 'Use another VARIAL wallet'}</button>
-      {error && <p className="mt-2 text-[11px] leading-4 text-red-600" role="alert">{error}</p>}
-    </div>;
-    return <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs" aria-label="VARIAL wallet connected">
-      <p className="font-bold text-emerald-900">VARIAL · Stellar Testnet</p>
-      <p className="mt-1 max-w-56 break-all font-mono text-[10px] leading-4 text-emerald-700">{wallet.address}</p>
+
+      {menuOpen && <div role="menu" aria-label="VARIAL wallet actions" className="absolute right-0 z-50 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-3 shadow-xl">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Full wallet address</p>
+        <p className="mt-1 break-all font-mono text-[11px] leading-4 text-slate-700">{wallet.address}</p>
+        <div className="mt-3 flex flex-col gap-1">
+          <button type="button" role="menuitem" className="rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50" onClick={() => { void copyAddress(); }}>
+            {copied ? 'Address copied' : 'Copy Address'}
+          </button>
+          <button type="button" role="menuitem" className="rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50" disabled={connecting} onClick={() => { void connectWallet(); }}>
+            {connecting ? 'Checking VARIAL…' : 'Reconnect / switch in VARIAL'}
+          </button>
+          <button type="button" role="menuitem" className="rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50" disabled={connecting} onClick={() => { void refreshWallet(); }}>
+            {connecting ? 'Refreshing…' : 'Refresh wallet state'}
+          </button>
+          <button type="button" role="menuitem" className="rounded-lg px-3 py-2 text-left text-xs font-bold text-red-700 hover:bg-red-50" disabled={disconnecting} onClick={() => { void disconnectWallet(); }}>
+            {disconnecting ? 'Disconnecting…' : 'Disconnect'}
+          </button>
+        </div>
+        <p className="mt-2 px-3 text-[10px] leading-4 text-slate-400">Stellar Testnet only. Switch accounts in VARIAL; this page refreshes automatically.</p>
+      </div>}
+      {showAddress && <p className="mt-2 break-all font-mono text-[10px] leading-4 text-emerald-700">{wallet.address}</p>}
+      {(error || walletError) && <p className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert">{error || walletError}</p>}
     </div>;
   }
 
@@ -38,6 +117,6 @@ export function WalletConnectButton({ showAddress = false }: { showAddress?: boo
     <button type="button" className="btn-primary !px-4 !py-2 !text-xs" disabled={connecting} onClick={() => { void connectWallet(); }}>
       {connecting ? 'Connecting VARIAL…' : 'Connect VARIAL Wallet'}
     </button>
-    {error && <p className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert">{error}</p>}
+    {(error || walletError) && <p className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert">{error || walletError}</p>}
   </div>;
 }

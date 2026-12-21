@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, json } from '../lib/api';
 import { submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
 import { TESTNET_PASSPHRASE, signVarialTransaction } from '../lib/varialWallet';
 import { useVarialWallet } from '../lib/varialWalletContext';
-import type { ConnectionRequest, Payment, PaymentStatus } from '../lib/types';
+import type { ConnectionRequest, Payment, PaymentStatus, Provider } from '../lib/types';
 import { WalletConnectButton } from './WalletConnectButton';
 
 interface Prepared {
@@ -30,8 +30,12 @@ const errorMessage = (reason: unknown, fallback: string) => {
   return fallback;
 };
 
-export function PaymentPanel({ request, onRefresh }: { request: ConnectionRequest; onRefresh: () => void }) {
+export function PaymentPanel({ request, provider, onRefresh }: { request?: ConnectionRequest; provider?: Provider; onRefresh: () => void }) {
   const { wallet, connecting: walletConnecting } = useVarialWallet();
+  const direct = Boolean(provider);
+  const requestId = request?.id ?? '';
+  const providerId = provider?.id ?? request?.providerId ?? '';
+  const providerName = provider?.name ?? request?.providerName ?? '';
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<PaymentPhase>('idle');
   const [message, setMessage] = useState('');
@@ -44,8 +48,22 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
   const [attemptStatus, setAttemptStatus] = useState<PaymentStatus | null>(null);
   const [transactionHash, setTransactionHash] = useState('');
   const [explorerUrl, setExplorerUrl] = useState('');
+  const walletKey = wallet ? `${wallet.address}:${wallet.networkPassphrase}` : null;
+  const previousWalletKey = useRef(walletKey);
 
-  if (!['Accepted', 'Active'].includes(request.status)) return <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Payment becomes available after the provider accepts the request. Acceptance alone does not confirm a physical connection.</div>;
+  useEffect(() => {
+    if (previousWalletKey.current === walletKey) return;
+    previousWalletKey.current = walletKey;
+    // A prepared source or signed envelope belongs to the previous wallet
+    // session. Never carry either across disconnect, reconnect, or account
+    // switching; the backend still remains authoritative for any submission.
+    setPrepared(null); setSignedXdr(null); setReviewConfirmed(false); setAttemptStatus(null);
+    setPhase('idle'); setTransactionHash(''); setExplorerUrl(''); setMessage(''); setError('');
+  }, [walletKey]);
+
+  if (!request && !provider) return <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">A request or provider is required to prepare a payment.</div>;
+  if (request && !['Accepted', 'Active'].includes(request.status)) return <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Payment becomes available after the provider accepts the request. Acceptance alone does not confirm a physical connection.</div>;
+  if (direct && !provider?.stellarPublicKey) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800">This provider has not configured a Stellar Testnet destination. A direct chain payment cannot be prepared.</div>;
 
   const resetAttempt = () => {
     setPrepared(null); setSignedXdr(null); setReviewConfirmed(false); setAttemptStatus(null);
@@ -55,7 +73,7 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
   const demoPayment = async () => {
     setBusy(true); setError(''); setMessage('');
     try {
-      const result = await api<{ payment: Payment }>('/payments/demo', json({ requestId: request.id }));
+      const result = await api<{ payment: Payment }>('/payments/demo', json({ requestId: requestId }));
       setMessageKind('info');
       setMessage(`Demo record ${result.payment.id} created. No blockchain transaction or verified payment was made.`);
       onRefresh();
@@ -82,7 +100,7 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
     setSignedXdr(null); setReviewConfirmed(false); setAttemptStatus(null); setPhase('idle');
     try {
       const result = await api<Prepared>('/payments/stellar/prepare', json({
-        requestId: request.id,
+        ...(direct ? { providerId } : { requestId }),
         source: wallet.address,
         amountAsset: xlmAmount,
         paymentId: prepared?.paymentId,
@@ -183,27 +201,39 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
       : attemptStatus || (prepared ? 'Review required' : 'Not prepared');
 
   return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Payment demonstration</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · optional</span></div>
-    <p className="mt-2 text-xs leading-5 text-slate-500">Record a labelled demo entry or complete a Testnet XLM demonstration payment with VARIAL. Testnet XLM is a simulated value; the naira plan price is a reference, not an automatic conversion or settlement.</p>
+    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">{direct ? 'Direct Testnet payment' : 'Payment demonstration'}</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · optional</span></div>
+    <p className="mt-2 text-xs leading-5 text-slate-500">{direct ? `Pay ${providerName} directly with Testnet XLM. No connection request or naira settlement is created.` : 'Record a labelled demo entry or complete a Testnet XLM demonstration payment with VARIAL. Testnet XLM is a simulated value; the naira plan price is a reference, not an automatic conversion or settlement.'}</p>
 
+    {direct && provider && !prepared && <dl className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
+      <div><dt className="font-bold text-slate-500">Provider</dt><dd>{provider.name} · {provider.category}</dd></div>
+      <div><dt className="font-bold text-slate-500">Verification</dt><dd>{provider.verification}</dd></div>
+      <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Service locations</dt><dd>{provider.serviceAreas.map((area) => `${area.state}: ${area.cities.join(', ')}`).join(' · ')}</dd></div>
+      <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Configured receiving address</dt><dd className="break-all font-mono">{provider.stellarPublicKey}</dd></div>
+    </dl>}
     <section className="mt-4" aria-label="VARIAL wallet connection"><WalletConnectButton showAddress /></section>
     {!wallet && <p className="mt-2 text-[11px] leading-4 text-amber-700">Connect VARIAL Wallet to enable preparation. The wallet must use Stellar Testnet.</p>}
 
     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-      <button className="btn-ghost !py-2" disabled={busy || walletConnecting || Boolean(prepared)} onClick={demoPayment}>Record demo payment</button>
+      {!direct && <button className="btn-ghost !py-2" disabled={busy || walletConnecting || Boolean(prepared)} onClick={demoPayment}>Record demo payment</button>}
       {!prepared && <button className="btn-primary !py-2" disabled={busy || walletConnecting || !wallet} onClick={preparePayment}>{busy ? 'Preparing…' : 'Prepare Testnet payment'}</button>}
+      {prepared && !terminal && !signedXdr && <button className="btn-ghost !py-2" disabled={busy} onClick={resetAttempt}>Start over</button>}
       {prepared && !terminal && <button className="btn-primary !py-2" disabled={busy || walletConnecting || (!signedXdr && !reviewConfirmed)} onClick={() => runSubmission(signedXdr || prepared.unsignedXdr, Boolean(signedXdr))}>
         {busy ? phase === 'signing' ? 'Waiting for VARIAL…' : 'Submitting & checking…' : signedXdr ? 'Check status / retry submission' : 'Sign with VARIAL'}
       </button>}
       {prepared && terminal && <button className="btn-ghost !py-2" disabled={busy} onClick={resetAttempt}>Start a new payment</button>}
     </div>
-    <div className="mt-3 flex items-center gap-2"><label className="text-xs font-semibold text-slate-500" htmlFor={`xlm-${request.id}`}>Testnet amount (XLM)</label><input id={`xlm-${request.id}`} className="input !w-28 !py-1.5" value={xlmAmount} disabled={busy || walletConnecting || Boolean(prepared)} onChange={(event) => { setXlmAmount(event.target.value); resetAttempt(); }} /></div>
+    <div className="mt-3 flex items-center gap-2"><label className="text-xs font-semibold text-slate-500" htmlFor={`xlm-${direct ? providerId : requestId}`}>Testnet amount (XLM)</label><input id={`xlm-${direct ? providerId : requestId}`} className="input !w-28 !py-1.5" value={xlmAmount} disabled={busy || walletConnecting || Boolean(prepared)} onChange={(event) => { setXlmAmount(event.target.value); resetAttempt(); }} /></div>
     <p className="mt-2 text-[11px] leading-4 text-amber-700">A funded Testnet consumer account and a provider-configured Testnet public destination are required. Demo providers start without one. Never enter a secret key here.</p>
 
     {prepared && <section className="mt-4 rounded-lg border border-slate-200 bg-white p-3" aria-label="Review Stellar transaction before signing">
       <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-bold text-forest-900">Review before signing</h3><span className="text-[10px] font-bold uppercase text-slate-500">{phaseLabel}</span></div>
       <dl className="mt-2 grid gap-2 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
-        <div><dt className="font-bold text-slate-500">Plan / request</dt><dd>{prepared.payment.planName} · {request.id}</dd></div>
+        <div><dt className="font-bold text-slate-500">{direct ? 'Direct provider payment' : 'Plan / request'}</dt><dd>{direct ? providerName : `${prepared.payment.planName ?? 'Plan'} · ${requestId}`}</dd></div>
+        {direct && provider && <>
+          <div><dt className="font-bold text-slate-500">Provider</dt><dd>{provider.name} · {provider.category}</dd></div>
+          <div><dt className="font-bold text-slate-500">Verification</dt><dd>{provider.verification}</dd></div>
+          <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Service locations</dt><dd>{provider.serviceAreas.map((area) => `${area.state}: ${area.cities.join(', ')}`).join(' · ')}</dd></div>
+        </>}
         <div><dt className="font-bold text-slate-500">Network / asset</dt><dd>Stellar Testnet · {prepared.asset}</dd></div>
         <div><dt className="font-bold text-slate-500">Amount</dt><dd className="font-mono">{prepared.amount} XLM</dd></div>
         <div><dt className="font-bold text-slate-500">Memo</dt><dd className="font-mono">{prepared.memo}</dd></div>
@@ -211,7 +241,7 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
         <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Provider destination</dt><dd className="break-all font-mono">{prepared.destination}</dd></div>
         <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Prepared transaction hash</dt><dd className="break-all font-mono">{prepared.txHash}</dd></div>
       </dl>
-      {!signedXdr && !terminal && <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-slate-700"><input type="checkbox" className="mt-1 accent-forest-700" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span>I reviewed the source, destination, XLM asset, amount, memo, plan and Testnet network. I understand that VARIAL signing alone is not payment success.</span></label>}
+      {!signedXdr && !terminal && <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-slate-700"><input type="checkbox" className="mt-1 accent-forest-700" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span>I reviewed the source, destination, XLM asset, amount, memo, {direct ? 'provider and locations' : 'plan and request'} and Testnet network. I understand that VARIAL signing alone is not payment success.</span></label>}
       {signedXdr && <p className="mt-3 text-[11px] leading-4 text-amber-700">A signed envelope exists in this browser session. Retrying submits or reconciles that same hash; it does not create a new payment.</p>}
     </section>}
 

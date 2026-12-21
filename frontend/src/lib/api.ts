@@ -25,7 +25,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const json = (value: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(value) });
 export const patch = (value: unknown): RequestInit => ({ method: 'PATCH', body: JSON.stringify(value) });
 
-export function formatNGN(value: number): string {
+export function formatNGN(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
   return `₦${new Intl.NumberFormat('en-NG', { maximumFractionDigits: 0 }).format(value)}`;
 }
 export function formatDate(value: string): string {

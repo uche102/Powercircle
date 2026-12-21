@@ -4,7 +4,7 @@ import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
-  decodeAndValidateStellarPayment, prepareStellarPayment, reconcileStellarPayment,
+  decodeAndValidateStellarPayment, isValidStellarAddress, prepareStellarPayment, reconcileStellarPayment,
   stellarConfig, stellarTransactionHash, submitAndVerifyStellarPayment,
   type StellarPaymentOutcome,
 } from '../lib/stellar.js';
@@ -59,6 +59,13 @@ export function createApiRouter(store: Store): Router {
   const router = Router();
   const authRouter = Router();
   authRouter.use(requireAuth(store));
+  const assertDirectDestinationCurrent = async (payment: Payment) => {
+    if (payment.paymentType !== 'direct') return;
+    const provider = await store.getProvider(payment.providerId);
+    if (!provider?.stellarPublicKey || !isValidStellarAddress(provider.stellarPublicKey) || provider.stellarPublicKey !== payment.stellarDestination) {
+      throw new DomainError('The provider destination changed or is invalid. Prepare a new direct payment before submitting.', 409);
+    }
+  };
   // Serialize chain operations for a payment within this API process. Database
   // guards and unique hashes provide the second line of defence across workers.
   const activePaymentOperations = new Set<string>();
@@ -72,6 +79,7 @@ export function createApiRouter(store: Store): Router {
     const payment = (await store.listPayments(user)).find((item) => item.id === paymentId);
     if (!payment) throw new DomainError('Payment not found.', 404);
     if (payment.demo) throw new DomainError('Demo payment records cannot be used for Soroban contract operations.', 400);
+    if (payment.paymentType === 'direct') throw new DomainError('Soroban contract references require a request-linked payment.', 400);
     return payment;
   }
   async function reloadPayment(user: User, paymentId: string): Promise<Payment> {
@@ -200,25 +208,43 @@ export function createApiRouter(store: Store): Router {
   }));
   authRouter.post('/payments/stellar/prepare', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarPrepareSchema, req.body);
+    const direct = Boolean(input.providerId);
+    const requestId = input.requestId;
+    const providerId = input.providerId;
     const ownedPayments = await store.listPayments(userOf(req));
+    const directProvider = direct ? await store.getProvider(providerId!) : undefined;
+    if (direct && !directProvider) throw new DomainError('Provider not found.', 404);
+    if (direct && !directProvider!.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    if (direct && !isValidStellarAddress(directProvider!.stellarPublicKey!)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+
     let payment: Payment;
     if (input.paymentId) {
       const found = ownedPayments.find((item) => item.id === input.paymentId);
       if (!found) throw new DomainError('Payment not found.', 404);
       payment = found;
+    } else if (direct) {
+      // Reuse only an unchanged direct preparation for the same provider and
+      // current configured destination. Never trust a browser destination.
+      payment = ownedPayments.find((item) => !item.demo && item.paymentType === 'direct' && item.providerId === providerId
+        && item.stellarDestination === directProvider!.stellarPublicKey && item.status === 'Pending' && !item.stellarTxHash
+        && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
+        ?? await store.createDirectStellarPayment({ consumer: userOf(req), providerId: providerId!, source: input.source, amountAsset: input.amountAsset });
     } else {
-      // Reuse an unchanged pending preparation. This makes retries idempotent
-      // without preventing a new payment after a confirmed failed attempt.
-      payment = ownedPayments.find((item) => !item.demo && item.status === 'Pending' && !item.stellarTxHash
-        && item.requestId === input.requestId && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
-        ?? await store.createStellarPayment({ consumer: userOf(req), requestId: input.requestId, source: input.source, amountAsset: input.amountAsset });
+      // Existing request-linked payments retain their original accepted/active
+      // request checks and immutable plan snapshots.
+      payment = ownedPayments.find((item) => !item.demo && item.paymentType !== 'direct' && item.status === 'Pending' && !item.stellarTxHash
+        && item.requestId === requestId && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
+        ?? await store.createStellarPayment({ consumer: userOf(req), requestId: requestId!, source: input.source, amountAsset: input.amountAsset });
     }
-    if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || payment.requestId !== input.requestId
+    const routingMatches = direct
+      ? payment.paymentType === 'direct' && payment.providerId === providerId && payment.stellarDestination === directProvider!.stellarPublicKey
+      : payment.paymentType !== 'direct' && payment.requestId === requestId;
+    if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || !routingMatches
       || payment.stellarSource !== input.source || payment.amountAsset !== input.amountAsset) {
       throw new DomainError('Payment details do not match this preparation or are no longer pending.', 409);
     }
-    // Preparation failures do not create a chain failure. The record remains
-    // Pending and can be prepared again with the same routing details.
+    // Both flows use the same backend XDR construction and validation. Direct
+    // payments simply have no request/plan snapshot or naira reference.
     const prepared = await prepareStellarPayment(payment);
     const updated = await store.updatePayment(payment.id, {
       status: 'Pending', stellarPreparedHash: prepared.txHash,
@@ -233,6 +259,7 @@ export function createApiRouter(store: Store): Router {
     if (initial.demo) throw new DomainError('Demo payment records cannot be submitted to Stellar.', 400);
     return withPaymentLock(initial.id, async () => {
       const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
+      if (!['Verified', 'Failed', 'Refunded'].includes(payment.status)) await assertDirectDestinationCurrent(payment);
       const transaction = decodeAndValidateStellarPayment(payment, input.signedXdr);
       if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with VARIAL before submission.', 400);
       const txHash = stellarTransactionHash(transaction);

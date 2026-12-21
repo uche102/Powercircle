@@ -48,7 +48,9 @@ export interface ConnectionRequest {
 }
 export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
 export interface Payment {
-  id: string; requestId: string; planId: string; planName: string; consumerId: string; providerId: string; amountNGN: number; asset: string; amountAsset: string;
+  id: string; requestId?: string; planId?: string; planName?: string; paymentType?: 'request' | 'direct'; providerName?: string;
+  providerCategory?: ProviderCategory; providerVerification?: VerificationStatus; providerServiceAreas?: ServiceArea[];
+  consumerId: string; providerId: string; amountNGN: number | null; asset: string; amountAsset: string;
   status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarPreparedHash?: string; stellarAccount?: string;
   stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string; updatedAt?: string;
   soroban?: SorobanRecord;

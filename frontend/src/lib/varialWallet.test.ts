@@ -123,6 +123,16 @@ describe('signVarialTransaction', () => {
     expect(sdk.signTransaction).not.toHaveBeenCalled();
   });
 
+  it('rejects before signing when the current account changed after preparation', async () => {
+    const sdk = makeSdk({ getAddress: vi.fn().mockResolvedValue({ address: 'GDIFFERENTWALLET' }) });
+
+    await expect(signVarialTransaction('unsigned-xdr', {
+      address: ADDRESS,
+      networkPassphrase: TESTNET_PASSPHRASE,
+    }, sdk)).rejects.toThrow('VARIAL account changed');
+    expect(sdk.signTransaction).not.toHaveBeenCalled();
+  });
+
   it('rejects a signature from a different wallet', async () => {
     const sdk = makeSdk({
       signTransaction: vi.fn().mockResolvedValue({
