@@ -2,7 +2,7 @@ export type Role = 'consumer' | 'provider' | 'admin';
 export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Producer' | 'Commercial & Industrial' | 'Battery-backed';
 export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
-export type PaymentStatus = 'Pending' | 'Submitted' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
+export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
 
 export interface User {
   id: string;
@@ -83,6 +83,9 @@ export interface Subscription {
 export interface Payment {
   id: string;
   requestId: string;
+  /** Immutable snapshots of the request's selected plan. */
+  planId: string;
+  planName: string;
   consumerId: string;
   providerId: string;
   amountNGN: number;
@@ -92,12 +95,15 @@ export interface Payment {
   network: string;
   demo: boolean;
   stellarTxHash?: string;
+  /** Hash of the exact unsigned transaction issued by the backend. */
+  stellarPreparedHash?: string;
   stellarAccount?: string;
   stellarSource?: string;
   stellarDestination?: string;
   stellarMemo?: string;
   ledger?: number;
   createdAt: string;
+  updatedAt?: string;
 }
 export interface Review {
   id: string;
@@ -143,6 +149,17 @@ export interface ProviderFilters {
   billing?: string;
 }
 
+export interface PaymentUpdate {
+  status: PaymentStatus;
+  stellarTxHash?: string;
+  stellarPreparedHash?: string;
+  ledger?: number;
+  /** Optimistic-concurrency guards used by submission/reconciliation routes. */
+  expectedStatus?: PaymentStatus;
+  /** null means that the payment must not have a transaction hash yet. */
+  expectedTxHash?: string | null;
+}
+
 export interface Store {
   readonly mode: 'demo' | 'postgres';
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
@@ -163,9 +180,10 @@ export interface Store {
   listSubscriptions(user: User): Promise<Subscription[]>;
   updateSubscription(id: string, status: Subscription['status'], actor: User): Promise<Subscription>;
   listPayments(user: User): Promise<Payment[]>;
+  findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined>;
   createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment>;
   createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment>;
-  updatePayment(id: string, input: { status: PaymentStatus; stellarTxHash?: string; ledger?: number }): Promise<Payment>;
+  updatePayment(id: string, input: PaymentUpdate): Promise<Payment>;
   listReviews(providerId: string): Promise<Review[]>;
   createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review>;
   listComplaints(user: User): Promise<Complaint[]>;

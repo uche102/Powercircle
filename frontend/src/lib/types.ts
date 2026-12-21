@@ -2,7 +2,7 @@ export type Role = 'consumer' | 'provider' | 'admin';
 export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Producer' | 'Commercial & Industrial' | 'Battery-backed';
 export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
-export type PaymentStatus = 'Pending' | 'Submitted' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
+export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
 
 export interface User { id: string; name: string; email: string; role: Role; state?: string; city?: string; providerId?: string; createdAt: string; }
 export interface ServiceArea { state: string; cities: string[]; }
@@ -22,9 +22,9 @@ export interface ConnectionRequest {
 }
 export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
 export interface Payment {
-  id: string; requestId: string; consumerId: string; providerId: string; amountNGN: number; asset: string; amountAsset: string;
-  status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarAccount?: string;
-  stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string;
+  id: string; requestId: string; planId: string; planName: string; consumerId: string; providerId: string; amountNGN: number; asset: string; amountAsset: string;
+  status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarPreparedHash?: string; stellarAccount?: string;
+  stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string; updatedAt?: string;
 }
 export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }
 export interface Complaint { id: string; reporter: string; target: string; category: string; details: string; status: 'Open' | 'Investigating' | 'Resolved'; createdAt: string; }

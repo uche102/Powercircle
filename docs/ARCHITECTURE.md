@@ -29,3 +29,15 @@ PowerCircle is a marketplace MVP. All provider, location, plan, review and avail
 - No wallet secret, provider secret or database credential is shipped to the browser.
 - Prices remain denominated in naira for marketplace comparison. Stellar payments use a separate asset and an explicit conversion/reference record; USDC is not assumed to settle naira.
 - Payment verification is not proof of electricity delivery. Physical metering, connection and supply remain provider/regulator responsibilities.
+
+## Stellar payment state and trust boundaries
+
+The API is the only component that constructs and submits a payment. It stores a prepared transaction hash, plan/consumer/provider snapshots and an immutable submitted hash. Freighter returns a signed envelope to the browser; that response is never treated as payment success. The backend decodes the envelope and checks the exact prepared hash and semantic fields before submission.
+
+Canonical Horizon evidence is required for **Verified**. The backend checks the transaction hash, source and memo, then independently checks the single canonical payment operation's source, destination, native asset and exact seven-decimal amount. A missing transaction, timeout or unavailable Horizon produces **Submitted** or **Verification pending**, not an automatic **Failed** result. A canonical unsuccessful transaction produces **Failed**. `POST /payments/:id/stellar/reconcile` uses only the backend-stored hash and is available to the owning consumer.
+
+Payment updates use optimistic status/hash guards, per-payment operation serialization in the API process, and database uniqueness constraints for memos and hashes. A different signed envelope for the same payment or reuse of a hash by another payment is rejected. Terminal verified/failed/refunded records cannot be silently overwritten. Production deployments should additionally run submission through a single controlled worker or equivalent database locking/lease design.
+
+## Soroban audit layer
+
+The optional contract records a consumer/provider/plan request and payment references; it does not transfer tokens. Consumer, provider and administrator permissions are checked against recorded addresses. Payment hashes are immutable and globally indexed, exact retries are idempotent, verification/refunds require the administrator, and unresolved payments block request rejection/cancellation. Events publish purchase, request and payment transitions for off-chain review. TTLs are placeholders requiring a retention review. Native tests and WASM build/deployment are separate manual steps; no deployment is implied by source presence.

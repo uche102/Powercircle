@@ -24,17 +24,8 @@ Requirements: Node.js 22+ and npm.
 ```bash
 npm install --prefix backend
 npm install --prefix frontend
-```
-
-Start the API in one terminal:
-
-```bash
 npm run dev:api
-```
-
-Start the frontend in another:
-
-```bash
+# In another terminal:
 npm run dev:web
 ```
 
@@ -63,26 +54,36 @@ npm run dev
 
 Prisma 7 uses the generated client in `src/generated/prisma` and the `@prisma/adapter-pg` driver adapter. Generated files are intentionally ignored. If your environment cannot download Prisma's schema engine, generation must be run in a normal development/CI environment with access to Prisma's engine distribution; the in-memory demo remains available without it.
 
-The schema covers users, roles/permissions, consumer and provider profiles, verification records and document metadata, service areas, services, pricing plans, requests, subscriptions, payments, Stellar transaction references, reviews, complaints and audit logs.
+The schema covers users, roles/permissions, consumer and provider profiles, verification records and document metadata, service areas, services, pricing plans, requests, subscriptions, payments, Stellar transaction references, reviews, complaints and audit logs. Payments snapshot `planId` and `planName`; Stellar memos, prepared hashes and submitted hashes have uniqueness constraints. The `VERIFICATION_PENDING` enum value and new payment columns require a migration/backfill review for an existing database.
 
 ## Consumer journey
 
 1. Register or use the consumer demo and confirm a Nigerian state/city.
-2. Open **Marketplace** and filter by location, category, availability, customer type and pricing model.
+2. Open **Marketplace** and filter by location, category, availability, customer type and pricing model. Discovery respects every listed Nigerian service area; a provider outside the selected state/city is not shown as available there.
 3. Open a provider and compare services, naira plans, requirements, coverage and verification status.
 4. Submit a connection/subscription request. The API checks that the provider lists coverage for that exact state/city.
 5. Sign in as the provider and accept/reject the request. Only provider activation creates an active subscription; acceptance alone is not a physical connection.
-6. On an accepted/active request, choose **Record demo payment** for a non-blockchain record, or **Pay with Freighter / Testnet** for a real optional XLM demonstration.
-7. Track requests, subscriptions, payments and complaints from the role dashboards.
+6. On an accepted/active request, choose **Record demo payment** for a non-blockchain record, or **Prepare Testnet payment** for a real optional XLM demonstration.
+7. Review the source, provider destination, XLM asset, amount, memo, plan and network. Explicitly confirm the review, then sign with Freighter. Signing is not submission or success.
+8. The API submits the exact signed envelope and independently fetches the canonical Horizon transaction and payment operation. Only that evidence can produce **Verified**. Track the record in payment history.
 
 ## Stellar Testnet payment flow
 
-The browser never receives a secret key. The API creates an unsigned native-XLM transaction with a payment reference memo. Freighter signs it in the browser; the API submits it and fetches the canonical Horizon transaction before marking the payment **Verified**. Demo records use the distinct **Demo recorded** state and never receive a fake transaction hash.
+The browser never receives a secret key. The API creates an unsigned native-XLM transaction with a payment reference memo and stores the hash of that exact transaction. Freighter signs it in the browser; the API decodes and validates the signed XDR, requires the same prepared hash, submits it if necessary, and fetches canonical Horizon evidence before marking the payment **Verified**. Demo records use the distinct **Demo recorded** state and never receive a fake transaction hash.
+
+Payment states have distinct meanings:
+
+- **Pending**: prepared or not yet submitted; no verified chain payment.
+- **Submitted**: the backend is processing submission; the outcome is not yet proven.
+- **Verification pending**: the hash is known but Horizon has not established a successful/failed outcome. This is uncertain, not failed.
+- **Verified**: canonical Horizon transaction and payment operation matched source, destination, native asset, exact amount and memo.
+- **Failed**: canonical Horizon evidence confirms a failed transaction.
+- **Refunded** and **Demo recorded** remain separate terminal/demo states.
 
 A real attempt requires:
 
 - a funded Stellar Testnet account connected in Freighter;
-- Freighter set to Testnet;
+- Freighter set to Testnet (`Test SDF Network ; September 2015`);
 - a provider profile with a valid, provider-controlled Testnet public destination;
 - network access to `STELLAR_HORIZON_URL`.
 
@@ -96,13 +97,34 @@ STELLAR_HORIZON_URL=https://horizon-testnet.stellar.org
 STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015
 ```
 
+The backend deliberately enables chain payments only for Testnet with the Testnet passphrase. Do not point the application at mainnet or put a real wallet secret in either environment template.
+
+### Manual Testnet runbook
+
+These are procedures to execute with your own test identities, not results claimed by this repository.
+
+1. **Prepare identities and destination.** Fund a consumer Testnet account through Freighter/Friendbot and configure a provider-controlled Testnet public destination. Confirm Freighter is on Testnet. Never enter a secret key into PowerCircle.
+2. **Prepare and review.** Select an accepted/active request and plan, choose **Prepare Testnet payment**, and compare every field in the review panel. The backend returns an unsigned XDR and prepared hash; no signature has happened yet.
+3. **Incorrect fields.** Use the offline Stellar tests or a separate test transaction to verify rejection of an incorrect destination, non-native asset, wrong amount, wrong memo, extra operation and altered fee/sequence. Do not submit a deliberately wrong real payment. API validation should return a 4xx response and must not mark the record verified.
+4. **Sign and submit.** Confirm the review, sign with Freighter, and submit. A Freighter response only means a signed envelope exists. Wait for the backend response; **Verified** requires independent Horizon confirmation.
+5. **Independent verification.** Compare the returned hash and ledger with Horizon/a block explorer and confirm the canonical payment operation. The backend repeats this check before writing **Verified**. A verified chain payment is not proof of naira settlement, off-chain provider receipt or electricity delivery.
+6. **Duplicates and replay.** Retrying the same signed envelope must reconcile the same hash and must not create another payment. A different envelope for the same payment, or the same hash attached to another payment, must be rejected. Preparation retries for an unchanged pending request reuse the pending record.
+7. **Failed or pending outcomes.** A canonical failed transaction becomes **Failed**. A timeout, 404 before canonical availability, or Horizon/network uncertainty remains **Verification pending** (or **Submitted** while processing). Use **Check Horizon** in transaction history; it uses the backend-stored hash, never a frontend-supplied hash. Do not create a duplicate payment while the outcome is unknown. After a confirmed failure, start a new payment if needed.
+8. **Record actual evidence.** Save the payment ID, transaction hash, ledger, Horizon response/check time and any error. Do not fabricate a hash or verification result.
+
+The API endpoint `POST /api/payments/:id/stellar/reconcile` is consumer-only and uses the stored hash. Submission returns HTTP 202 for an unresolved outcome, 200 for verified/confirmed-failed outcomes, and 4xx for invalid or conflicting input.
+
 ## Soroban contract
 
-`contracts/powercircle-payments` contains Rust source for recording purchase requests, authorized lifecycle transitions, payment references, transaction hashes and events. It is an audit layer, not a token-transfer or delivery contract. See its README for the current `stellar contract build` and Testnet deployment commands. Contract compilation/deployment is not claimed until run with a compatible Stellar CLI and Rust `wasm32v1-none` toolchain.
+`contracts/powercircle-payments` contains Rust source for recording purchase requests, selected plan references, authorized lifecycle transitions, immutable payment references, transaction hashes and events. It is an audit layer, not a token-transfer or delivery contract. See its README for compatible Rust/Stellar CLI versions, native tests, WASM build and manual Testnet deployment commands.
+
+The contract source includes tests for authorization, lifecycle and payment transitions, replay and idempotency. **Contract compilation and deployment are not claimed until actually run with a compatible toolchain.** No real Testnet transaction or independent real-transaction verification is claimed by the repository's offline tests.
 
 ## Verification and regulation
 
 New provider listings start as **Pending verification**. Administrators can record platform decisions and supporting document metadata. **Verified (platform)** means platform staff reviewed the submission; it does not mean regulator-approved. Mini-grid operators, licensed distributors, solar installers and other energy providers have distinct roles and must not be conflated.
+
+Request lifecycle is **Pending, Accepted, Rejected, Active, Completed, Cancelled**. Acceptance does not claim physical connection or electricity delivery.
 
 ## Checks
 
@@ -112,11 +134,11 @@ npm test
 npm run build
 ```
 
-The backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation and demo-payment separation. Frontend and backend production builds are also available through the root scripts.
+Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
 
 ## Main remaining production work
 
-- Run Prisma generation/migrations against a real PostgreSQL instance in CI or a developer environment.
-- Compile, test, audit and optionally deploy the Soroban contract with a compatible toolchain.
-- Execute a real Testnet payment with funded test identities and a provider-controlled destination.
+- Run Prisma generation/migrations against a real PostgreSQL instance in CI or a developer environment and verify the new payment constraints/backfill.
+- Install Rust 1.91+ and Stellar CLI 30.1.0+, then run the Soroban native tests and `stellar contract build`; review and optionally deploy the contract to Testnet.
+- Execute a real Testnet payment with funded test identities and a provider-controlled destination, then independently verify and record the actual result.
 - Add persistent document storage, production email/notification integrations, naira payment rails and a full security review before handling real value.

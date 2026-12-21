@@ -1,12 +1,18 @@
 import { z } from 'zod';
 import { DomainError } from './errors.js';
+import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+
+const stellarAddress = z.string().min(10).max(100).refine(isValidStellarAddress, 'Enter a valid Stellar public address.');
+const stellarAmount = z.string().min(1).max(30).refine((value) => {
+  try { normalizeStellarAmount(value); return true; } catch { return false; }
+}, 'Enter a positive XLM amount with at most seven decimal places and within the network limit.');
 
 export const categorySchema = z.enum(['Solar', 'Mini-grid', 'Independent Power Producer', 'Commercial & Industrial', 'Battery-backed']);
 export const serviceAreaSchema = z.object({ state: z.string().min(2).max(80), cities: z.array(z.string().min(2).max(80)).min(1).max(30) });
 export const providerInputSchema = z.object({
   name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
   serviceAreas: z.array(serviceAreaSchema).min(1).max(50), residential: z.boolean(), commercial: z.boolean(),
-  available: z.boolean(), regulatoryNote: z.string().min(10).max(1000), stellarPublicKey: z.string().max(100).optional().or(z.literal('')),
+  available: z.boolean(), regulatoryNote: z.string().min(10).max(1000), stellarPublicKey: z.string().max(100).optional().or(z.literal('')).refine((value) => !value || isValidStellarAddress(value), 'Enter a valid Stellar public address or leave it blank.'),
 });
 export const serviceInputSchema = z.object({
   name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
@@ -29,7 +35,7 @@ export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'R
 export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });
 export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });
 export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
-export const stellarPrepareSchema = z.object({ requestId: z.string().min(1), source: z.string().min(10).max(100), amountAsset: z.string().min(1).max(30), paymentId: z.string().min(1).optional() });
+export const stellarPrepareSchema = z.object({ requestId: z.string().min(1), source: stellarAddress, amountAsset: stellarAmount, paymentId: z.string().min(1).optional() });
 export const stellarSubmitSchema = z.object({ signedXdr: z.string().min(10).max(100000) });
 export const verificationSchema = z.object({
   status: z.enum(['Pending verification', 'Verified (platform)', 'Rejected', 'Suspended']), note: z.string().min(3).max(1000),
