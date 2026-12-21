@@ -22,6 +22,7 @@ The backend and frontend contain the Stellar payment preparation/review/signing/
 | Native contract tests | `cargo test --offline` in a temporary copy failed during dependency resolution: `no matching package named soroban-sdk found`. No contract tests ran and no test pass is claimed. |
 | Stellar CLI | `stellar` is not installed. The official CLI 30.1.0 release metadata and SHA-256 digest were inspected, but the binary download could not be completed because the release-asset hosts are unreachable from this sandbox. |
 | GitHub Actions | `.github/workflows/soroban-contract.yml` was added for native tests and `stellar contract build`. The dispatched run `50890814590` failed before any job step because GitHub reported that the account is locked due to a billing issue. The workflow is now manual-only; it performs no deployment or wallet operation. |
+| Offline application checks | `npm test` passed 30/30 tests in 3 files, and `npm run typecheck` passed for backend and frontend. These tests use mocked submission/reconciliation boundaries and do not prove live Horizon or Testnet behavior. |
 | Testnet connectivity | Requests to Horizon Testnet, Soroban Testnet RPC, and Friendbot failed with TLS connection errors in this sandbox. |
 | Freighter/browser | No Freighter executable, browser wallet session, or browser automation runtime is available. No wallet was connected or funded. |
 
