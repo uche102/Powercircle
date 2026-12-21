@@ -1,0 +1,62 @@
+name: Soroban contract build and tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "contracts/powercircle-payments/**"
+      - ".github/workflows/soroban-contract.yml"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.95.0 and wasm32v1-none
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          targets: wasm32v1-none
+
+      - name: Install Stellar CLI 30.1.0
+        env:
+          CLI_SHA256: f4c5fdc161ee6945da9983ea29ed1573cbc57b35856534e9f35a5a7fc31a5bc6
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/stellar-cli" "$RUNNER_TEMP/bin"
+          curl --fail --location --silent --show-error \
+            https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli_30.1.0_amd64.deb \
+            --output "$RUNNER_TEMP/stellar-cli.deb"
+          echo "$CLI_SHA256  $RUNNER_TEMP/stellar-cli.deb" | sha256sum --check -
+          dpkg-deb --extract "$RUNNER_TEMP/stellar-cli.deb" "$RUNNER_TEMP/stellar-cli"
+          cli_binary=$(find "$RUNNER_TEMP/stellar-cli" -type f -name stellar -print -quit)
+          test -n "$cli_binary"
+          install -m 0755 "$cli_binary" "$RUNNER_TEMP/bin/stellar"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Verify tool versions
+        run: |
+          rustc --version --verbose
+          cargo --version
+          stellar --version
+
+      - name: Run native contract tests
+        run: cargo test --manifest-path contracts/powercircle-payments/Cargo.toml
+
+      - name: Build Soroban WASM
+        run: stellar contract build --manifest-path contracts/powercircle-payments/Cargo.toml
+
+      - name: Verify WASM artifact
+        run: |
+          wasm=contracts/powercircle-payments/target/wasm32v1-none/release/powercircle_payments.wasm
+          test -s "$wasm"
+          sha256sum "$wasm"
+
+      - name: Upload WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: powercircle-payments-wasm
+          path: contracts/powercircle-payments/target/wasm32v1-none/release/*.wasm
+          if-no-files-found: error
