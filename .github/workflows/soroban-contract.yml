@@ -1,11 +1,9 @@
 name: Soroban contract build and tests
 
+# Manual dispatch avoids automatic runs while the repository Actions billing
+# lock is unresolved. The job itself performs no deployment or wallet operations.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "contracts/powercircle-payments/**"
-      - ".github/workflows/soroban-contract.yml"
 
 jobs:
   build-and-test:
