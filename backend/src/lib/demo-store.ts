@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { Keypair } from '@stellar/stellar-sdk';
 import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
 import { DomainError } from './errors.js';
 import type {
@@ -41,8 +40,8 @@ export class DemoStore implements Store {
     addUser({ id: 'demo-consumer', name: 'Ada Demo Consumer', email: 'consumer@demo.powercircle', passwordHash: '', role: 'consumer', state: 'Enugu', city: 'Enugu', createdAt: '2026-01-05T09:00:00.000Z' });
     addUser({ id: 'demo-admin', name: 'Platform Demo Admin', email: 'admin@demo.powercircle', passwordHash: '', role: 'admin', createdAt: '2026-01-05T09:00:00.000Z' });
     for (const provider of clone(DEMO_PROVIDERS)) {
-      // Only public addresses are retained. Random private keys are discarded immediately.
-      provider.stellarPublicKey = Keypair.random().publicKey();
+      // Demo providers start without a destination. A provider must explicitly
+      // configure a real Testnet public address before a chain payment is prepared.
       flatten(provider);
       this.providers.set(provider.id, provider);
       addUser({ id: provider.userId, name: provider.name, email: `${provider.id.replace('demo-provider-', '')}@demo.powercircle`, passwordHash: '', role: 'provider', providerId: provider.id, createdAt: '2026-01-05T09:00:00.000Z' });
@@ -235,7 +234,7 @@ export class DemoStore implements Store {
   }
   async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment> {
     const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
-    if (!provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const payment: Payment = { id: paymentId, requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now() };
     this.payments.set(payment.id, payment);

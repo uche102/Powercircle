@@ -53,6 +53,11 @@ describe('PowerCircle marketplace rules', () => {
     await expect(store.verifyProvider({ providerId: 'demo-provider-enugu-sun', status: 'Verified (platform)', note: 'No evidence', documents: [], reviewer: admin })).rejects.toBeInstanceOf(DomainError);
   });
 
+  it('does not prepare a chain payment for a demo provider without a configured destination', async () => {
+    const store = new DemoStore();
+    await expect(store.createStellarPayment({ consumer: await consumer(store), requestId: 'demo-request-active', source: 'consumer-test', amountAsset: '1' })).rejects.toThrow('no Stellar destination');
+  });
+
   it('keeps demo payment records explicitly separate from verified payments', async () => {
     const store = new DemoStore();
     const consumerUser = await consumer(store);

@@ -86,7 +86,7 @@ A real attempt requires:
 - a provider profile with a valid, provider-controlled Testnet public destination;
 - network access to `STELLAR_HORIZON_URL`.
 
-The demo providers intentionally receive random, unfunded public addresses, so a real payment attempt may fail honestly. No funded wallet was used in the repository tests. Naira plan prices are references only; there is no automatic naira settlement or USDC conversion. Future naira integrations can be added behind the payment model.
+Demo providers start without a Stellar destination, so they cannot accidentally receive a chain payment. A provider must explicitly configure a real Testnet public address in its profile before the consumer can prepare a payment. No funded wallet was used in the repository tests. Naira plan prices are references only; there is no automatic naira settlement or USDC conversion. Future naira integrations can be added behind the payment model.
 
 Relevant environment variables are in `.env.example` and `backend/.env.example`:
 
