@@ -73,7 +73,7 @@ export async function prepareStellarPayment(payment: Payment, horizon: Horizon.S
   validatePaymentRouting(payment);
   let account;
   try { account = await horizon.loadAccount(payment.stellarSource!); }
-  catch { throw new DomainError('The consumer Testnet account could not be loaded. Fund it through Freighter or Friendbot first.', 409); }
+  catch { throw new DomainError('The consumer Testnet account could not be loaded. Fund it through VARIAL or Friendbot first.', 409); }
   let transaction: Transaction;
   try {
     transaction = new TransactionBuilder(account, { fee: String(await horizon.fetchBaseFee().catch(() => BASE_FEE)), networkPassphrase: passphrase })
@@ -168,7 +168,7 @@ function pending(txHash: string, message: string): Inspection {
   return { status: 'Verification pending', txHash, message, found: false, canSubmit: true };
 }
 
-/** Fetch canonical Horizon evidence; never use a Freighter result as proof. */
+/** Fetch canonical Horizon evidence; never use a VARIAL result as proof. */
 async function inspectCanonical(payment: Payment, txHash: string, horizon: Horizon.Server): Promise<Inspection> {
   const hash = validHash(txHash);
   let record: HorizonTransactionLike;
@@ -221,7 +221,7 @@ export async function reconcileStellarPayment(payment: Payment, horizon: Horizon
  */
 export async function submitAndVerifyStellarPayment(payment: Payment, signedXdr: string, horizon: Horizon.Server = server()): Promise<StellarPaymentOutcome> {
   const transaction = decodeAndValidateStellarPayment(payment, signedXdr);
-  if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with Freighter before submission.', 400);
+  if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with VARIAL before submission.', 400);
   const txHash = stellarTransactionHash(transaction);
   if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('Signed transaction is not the exact transaction prepared by the backend.', 409);
   if (payment.stellarTxHash && payment.stellarTxHash !== txHash) throw new DomainError('Signed transaction hash does not match the backend-recorded hash.', 409);
