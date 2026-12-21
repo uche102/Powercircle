@@ -1,0 +1,35 @@
+export const TOKEN_KEY = 'powercircle.token';
+export const USER_KEY = 'powercircle.user';
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); this.name = 'ApiError'; }
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  let response: Response;
+  try { response = await fetch(`/api${path}`, { ...options, headers }); }
+  catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(data.error || 'Something went wrong. Please try again.', response.status);
+  return data as T;
+}
+
+export const json = (value: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(value) });
+export const patch = (value: unknown): RequestInit => ({ method: 'PATCH', body: JSON.stringify(value) });
+
+export function formatNGN(value: number): string {
+  return `₦${new Intl.NumberFormat('en-NG', { maximumFractionDigits: 0 }).format(value)}`;
+}
+export function formatDate(value: string): string {
+  return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value));
+}
+export function statusTone(status: string): string {
+  if (['Verified', 'Verified (platform)', 'Active', 'Accepted', 'Resolved'].includes(status)) return 'bg-emerald-100 text-emerald-800';
+  if (['Pending', 'Pending verification', 'Demo recorded', 'Investigating', 'Submitted'].includes(status)) return 'bg-amber-100 text-amber-800';
+  if (['Rejected', 'Failed', 'Suspended', 'Cancelled'].includes(status)) return 'bg-red-100 text-red-700';
+  return 'bg-slate-100 text-slate-700';
+}

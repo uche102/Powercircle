@@ -1,0 +1,38 @@
+export type Role = 'consumer' | 'provider' | 'admin';
+export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Producer' | 'Commercial & Industrial' | 'Battery-backed';
+export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
+export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
+export type PaymentStatus = 'Pending' | 'Submitted' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
+
+export interface User { id: string; name: string; email: string; role: Role; state?: string; city?: string; providerId?: string; createdAt: string; }
+export interface ServiceArea { state: string; cities: string[]; }
+export interface Plan { id: string; name: string; priceNGN: number; unit: string; billing: 'Monthly' | 'Prepaid' | 'One-time'; description: string; }
+export interface Service { id: string; name: string; description: string; category: ProviderCategory; residential: boolean; commercial: boolean; available: boolean; requirements: string[]; plans: Plan[]; }
+export interface Provider {
+  id: string; userId: string; name: string; description: string; category: ProviderCategory;
+  verification: VerificationStatus; regulatoryNote: string;
+  serviceAreas: ServiceArea[]; services: Service[]; plans: Plan[]; requirements: string[];
+  residential: boolean; commercial: boolean; available: boolean; stellarPublicKey?: string;
+  rating: number; reviewCount: number; demo: boolean;
+}
+export interface ConnectionRequest {
+  id: string; consumerId: string; consumerName: string; providerId: string; providerName: string;
+  planId: string; planName: string; state: string; city: string; address: string;
+  status: RequestStatus; createdAt: string; updatedAt: string; note?: string;
+}
+export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
+export interface Payment {
+  id: string; requestId: string; consumerId: string; providerId: string; amountNGN: number; asset: string; amountAsset: string;
+  status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarAccount?: string;
+  stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string;
+}
+export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }
+export interface Complaint { id: string; reporter: string; target: string; category: string; details: string; status: 'Open' | 'Investigating' | 'Resolved'; createdAt: string; }
+export interface AuditEntry { id: string; actor: string; action: string; detail: string; createdAt: string; }
+export interface VerificationRecord { id: string; providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer?: string; createdAt: string; }
+export interface NigerianLocation { state: string; cities: string[]; }
+export interface DashboardData {
+  user: User; provider?: Provider; requests: ConnectionRequest[]; subscriptions: Subscription[]; payments: Payment[];
+  stats: { requests: number; activeRequests: number; subscriptions: number; payments: number };
+  providers?: Provider[]; users?: User[]; complaints?: Complaint[]; audit?: AuditEntry[]; verificationRecords?: VerificationRecord[];
+}
