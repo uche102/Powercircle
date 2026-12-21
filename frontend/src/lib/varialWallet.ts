@@ -14,6 +14,18 @@ function sdkError(fallback: string, error?: { message: string }): Error {
   return new Error(detail ? `${fallback}: ${detail}` : fallback);
 }
 
+async function requireTestnetNetwork(sdk: VarialWalletSdk): Promise<string> {
+  const network = await sdk.getNetworkDetails();
+  if (network.error) throw sdkError('Could not detect the VARIAL wallet network', network.error);
+
+  const networkName = network.network.trim().toUpperCase();
+  if (networkName !== 'TESTNET' || network.networkPassphrase !== TESTNET_PASSPHRASE) {
+    const detected = network.network || 'an unexpected network';
+    throw new Error(`VARIAL must use Stellar Testnet. Detected ${detected}; Mainnet/PUBLIC and unexpected networks are not supported.`);
+  }
+  return network.networkPassphrase;
+}
+
 export async function connectVarialWallet(
   sdk: VarialWalletSdk = extensionSdk,
 ): Promise<{ address: string; network: 'TESTNET'; networkPassphrase: string }> {
@@ -33,16 +45,8 @@ export async function connectVarialWallet(
   }
   if (!address) throw new Error('VARIAL did not return a public key. Allow account access and try again.');
 
-  const network = await sdk.getNetworkDetails();
-  if (network.error) throw sdkError('Could not detect the VARIAL wallet network', network.error);
-
-  const networkName = network.network.trim().toUpperCase();
-  if (networkName !== 'TESTNET' || network.networkPassphrase !== TESTNET_PASSPHRASE) {
-    const detected = network.network || 'an unexpected network';
-    throw new Error(`VARIAL must use Stellar Testnet. Detected ${detected}; Mainnet/PUBLIC and unexpected networks are not supported.`);
-  }
-
-  return { address, network: 'TESTNET', networkPassphrase: network.networkPassphrase };
+  const networkPassphrase = await requireTestnetNetwork(sdk);
+  return { address, network: 'TESTNET', networkPassphrase };
 }
 
 export async function signVarialTransaction(
@@ -53,6 +57,9 @@ export async function signVarialTransaction(
   if (options.networkPassphrase !== TESTNET_PASSPHRASE) {
     throw new Error('Refusing to sign a transaction for any network other than Stellar Testnet.');
   }
+  // Check the extension again at signing time; a wallet may have been switched
+  // networks after the connection was established.
+  await requireTestnetNetwork(sdk);
 
   const signed = await sdk.signTransaction(transactionXdr, {
     networkPassphrase: options.networkPassphrase,
@@ -60,6 +67,9 @@ export async function signVarialTransaction(
   });
   if (signed.error) throw sdkError('VARIAL could not sign the transaction', signed.error);
   if (!signed.signedTxXdr) throw new Error('VARIAL did not return a signed transaction.');
+  if (signed.signerAddress && signed.signerAddress !== options.address) {
+    throw new Error('VARIAL signed with a different wallet than the prepared source. The envelope was not submitted.');
+  }
 
   // Normalize the SDK's signedTxXdr field to the backend's signedXdr request field.
   return { signedXdr: signed.signedTxXdr };

@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VarialWalletProvider } from '../lib/varialWalletContext';
+import type { ConnectionRequest, Payment, PaymentStatus } from '../lib/types';
+import { PaymentPanel } from './PaymentPanel';
+
+const mocks = vi.hoisted(() => ({
+  api: vi.fn(),
+  connectVarialWallet: vi.fn(),
+  signVarialTransaction: vi.fn(),
+}));
+
+vi.mock('../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/api')>();
+  return { ...actual, api: mocks.api };
+});
+
+vi.mock('../lib/varialWallet', () => ({
+  TESTNET_PASSPHRASE: 'Test SDF Network ; September 2015',
+  connectVarialWallet: mocks.connectVarialWallet,
+  signVarialTransaction: mocks.signVarialTransaction,
+}));
+
+const PASSPHRASE = 'Test SDF Network ; September 2015';
+const ADDRESS = 'GCTESTNETPUBLICKEY';
+const PROVIDER_ADDRESS = 'GPPROVIDERCONFIGUREDPUBLICKEY';
+const HASH = 'a'.repeat(64);
+const EXPLORER_URL = `https://stellar.expert/explorer/testnet/tx/${HASH}`;
+
+const request: ConnectionRequest = {
+  id: 'request-1', consumerId: 'consumer-1', consumerName: 'Test Consumer',
+  providerId: 'provider-1', providerName: 'Test Provider', planId: 'plan-1', planName: 'Test plan',
+  state: 'Enugu', city: 'Enugu', address: 'Test address', status: 'Accepted',
+  createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+function payment(status: PaymentStatus): Payment {
+  return {
+    id: 'payment-1', requestId: request.id, planId: request.planId, planName: request.planName,
+    consumerId: request.consumerId, providerId: request.providerId, amountNGN: 1000,
+    asset: 'XLM', amountAsset: '1', status, network: 'testnet', demo: false,
+    stellarSource: ADDRESS, stellarDestination: PROVIDER_ADDRESS, stellarMemo: 'PC-payment-1',
+    stellarTxHash: ['Submitted', 'Verification pending', 'Verified', 'Failed'].includes(status) ? HASH : undefined,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+const prepared = {
+  paymentId: 'payment-1', unsignedXdr: 'unsigned-envelope', txHash: HASH,
+  network: 'testnet' as const, networkPassphrase: PASSPHRASE, payment: payment('Pending'),
+  source: ADDRESS, destination: PROVIDER_ADDRESS, asset: 'XLM' as const, amount: '1', memo: 'PC-payment-1',
+};
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  mocks.api.mockReset();
+  mocks.connectVarialWallet.mockReset();
+  mocks.signVarialTransaction.mockReset();
+  mocks.connectVarialWallet.mockResolvedValue({ address: ADDRESS, network: 'TESTNET', networkPassphrase: PASSPHRASE });
+  mocks.signVarialTransaction.mockResolvedValue({ signedXdr: 'signed-envelope' });
+});
+
+afterEach(async () => {
+  await act(async () => { root.unmount(); });
+  container.remove();
+});
+
+async function render(element: ReactElement) {
+  await act(async () => { root.render(element); });
+}
+
+function button(text: string): HTMLButtonElement {
+  const match = [...container.querySelectorAll('button')].find((item) => item.textContent?.includes(text));
+  if (!match) throw new Error(`Button not found: ${text}. Rendered: ${container.textContent}`);
+  return match as HTMLButtonElement;
+}
+
+async function click(element: Element) {
+  await act(async () => {
+    if (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) element.click();
+    else element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // Flush the mocked wallet/API promise chain without any real network call.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function renderPanel(onRefresh = vi.fn()) {
+  await render(<VarialWalletProvider><PaymentPanel request={request} onRefresh={onRefresh} /></VarialWalletProvider>);
+  return onRefresh;
+}
+
+async function connectAndPrepare() {
+  await renderPanel();
+  await click(button('Connect VARIAL Wallet'));
+  await click(button('Prepare Testnet payment'));
+}
+
+async function reviewAndSign() {
+  const checkbox = container.querySelector('input[type="checkbox"]');
+  if (!checkbox) throw new Error('Review checkbox not found');
+  await click(checkbox);
+  await click(button('Sign with VARIAL'));
+}
+
+describe('PaymentPanel wallet integration', () => {
+  it('requires an explicit VARIAL connection and prepares from the connected public address', async () => {
+    mocks.api.mockResolvedValue(prepared);
+    await renderPanel();
+
+    expect(button('Connect VARIAL Wallet')).toBeTruthy();
+    expect(button('Prepare Testnet payment').disabled).toBe(true);
+    expect(mocks.api).not.toHaveBeenCalled();
+
+    await click(button('Connect VARIAL Wallet'));
+    expect(container.textContent).toContain(ADDRESS);
+    expect(container.textContent).toContain('Stellar Testnet');
+    expect(mocks.api).not.toHaveBeenCalled();
+
+    await click(button('Prepare Testnet payment'));
+    expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/prepare', expect.objectContaining({ method: 'POST' }));
+    const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
+    expect(body).toEqual({ requestId: request.id, source: ADDRESS, amountAsset: '1' });
+    expect(body).not.toHaveProperty('destination');
+    expect(container.textContent).toContain('Review before signing');
+    expect(container.textContent).toContain(PROVIDER_ADDRESS);
+    expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
+  });
+
+  it('shows review details before signing and renders verified hash and Explorer link', async () => {
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/prepare') return prepared;
+      if (path === '/payments/payment-1/stellar/submit') return {
+        payment: payment('Verified'), txHash: HASH, explorerUrl: EXPLORER_URL,
+      };
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+    const onRefresh = vi.fn();
+    await renderPanel(onRefresh);
+    await click(button('Connect VARIAL Wallet'));
+    await click(button('Prepare Testnet payment'));
+
+    expect(container.textContent).toContain('nothing has been signed or submitted yet');
+    expect(button('Sign with VARIAL').disabled).toBe(true);
+    expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
+
+    await reviewAndSign();
+    expect(mocks.signVarialTransaction).toHaveBeenCalledWith('unsigned-envelope', {
+      networkPassphrase: PASSPHRASE, address: ADDRESS,
+    });
+    expect(mocks.api).toHaveBeenCalledWith('/payments/payment-1/stellar/submit', expect.objectContaining({ method: 'POST' }));
+    const submission = mocks.api.mock.calls.find(([path]) => path === '/payments/payment-1/stellar/submit');
+    expect(JSON.parse(submission?.[1].body as string)).toEqual({ signedXdr: 'signed-envelope' });
+    expect(container.textContent).toContain('Verified');
+    expect(container.textContent).toContain(HASH);
+    expect(container.querySelector(`a[href="${EXPLORER_URL}"]`)).not.toBeNull();
+    expect(onRefresh).toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'Verification pending' as PaymentStatus, label: 'Verification pending' },
+    { status: 'Failed' as PaymentStatus, label: 'Failed' },
+  ])('keeps the hash and Testnet Explorer link visible for $label outcomes', async ({ status, label }) => {
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/prepare') return prepared;
+      if (path === '/payments/payment-1/stellar/submit') return { payment: payment(status), txHash: HASH };
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+    await connectAndPrepare();
+    await reviewAndSign();
+
+    expect(container.textContent).toContain(label);
+    expect(container.textContent).toContain(HASH);
+    expect(container.querySelector(`a[href="${EXPLORER_URL}"]`)).not.toBeNull();
+    if (status === 'Failed') expect(container.textContent).toContain('No verified payment was recorded');
+    else expect(container.textContent).toContain('outcome is not yet known');
+  });
+
+  it('does not submit when VARIAL signing is rejected', async () => {
+    mocks.api.mockResolvedValue(prepared);
+    mocks.signVarialTransaction.mockRejectedValue(new Error('User rejected this request.'));
+    await connectAndPrepare();
+    await reviewAndSign();
+
+    expect(container.textContent).toContain('No transaction was submitted');
+    expect(container.textContent).toContain('User rejected this request.');
+    expect(mocks.api.mock.calls.some(([path]) => path === '/payments/payment-1/stellar/submit')).toBe(false);
+  });
+});
