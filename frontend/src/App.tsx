@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './lib/auth';
+import { VarialWalletProvider } from './lib/varialWalletContext';
 import LandingPage from './pages/LandingPage';
 import MarketplacePage from './pages/MarketplacePage';
 import ProviderDetailsPage from './pages/ProviderDetailsPage';
@@ -30,7 +31,7 @@ function ScrollToTop() {
 }
 
 export default function App() {
-  return <BrowserRouter><AuthProvider><ScrollToTop /><Routes>
+  return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><Routes>
     <Route path="/" element={<LandingPage />} />
     <Route path="/marketplace" element={<MarketplacePage />} />
     <Route path="/discover" element={<MarketplacePage />} />
@@ -55,5 +56,5 @@ export default function App() {
     <Route path="/admin/complaints" element={<AdminComplaintsPage />} />
     <Route path="/admin/monitoring" element={<AdminMonitoringPage />} />
     <Route path="*" element={<NotFoundPage />} />
-  </Routes></AuthProvider></BrowserRouter>;
+  </Routes></VarialWalletProvider></AuthProvider></BrowserRouter>;
 }

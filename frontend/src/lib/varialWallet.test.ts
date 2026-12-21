@@ -107,6 +107,36 @@ describe('signVarialTransaction', () => {
     });
   });
 
+  it('rechecks the extension network immediately before signing', async () => {
+    const sdk = makeSdk({
+      getNetworkDetails: vi.fn().mockResolvedValue({
+        network: 'PUBLIC',
+        networkUrl: 'https://horizon.stellar.org',
+        networkPassphrase: PUBLIC_PASSPHRASE,
+      }),
+    });
+
+    await expect(signVarialTransaction('unsigned-xdr', {
+      address: ADDRESS,
+      networkPassphrase: TESTNET_PASSPHRASE,
+    }, sdk)).rejects.toThrow('VARIAL must use Stellar Testnet');
+    expect(sdk.signTransaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a signature from a different wallet', async () => {
+    const sdk = makeSdk({
+      signTransaction: vi.fn().mockResolvedValue({
+        signedTxXdr: 'signed-envelope',
+        signerAddress: 'GDIFFERENTWALLET',
+      }),
+    });
+
+    await expect(signVarialTransaction('unsigned-xdr', {
+      address: ADDRESS,
+      networkPassphrase: TESTNET_PASSPHRASE,
+    }, sdk)).rejects.toThrow('different wallet');
+  });
+
   it('rejects SDK signing errors', async () => {
     const sdk = makeSdk({
       signTransaction: vi.fn().mockResolvedValue({
