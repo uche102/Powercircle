@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import { DomainError } from './errors.js';
+import type {
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, Plan, PlanInput,
+  Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
+  Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
+  VerificationStatus,
+} from '../types.js';
+
+/* The generated Prisma client is intentionally loaded only when DATABASE_URL is set.
+ * This keeps the local demo usable without a database engine download. */
+const roleToDb = { consumer: 'CONSUMER', provider: 'PROVIDER', admin: 'ADMIN' } as const;
+const roleFromDb = { CONSUMER: 'consumer', PROVIDER: 'provider', ADMIN: 'admin' } as const;
+const categoryToDb = { Solar: 'SOLAR', 'Mini-grid': 'MINI_GRID', 'Independent Power Producer': 'INDEPENDENT_POWER_PRODUCER', 'Commercial & Industrial': 'COMMERCIAL_INDUSTRIAL', 'Battery-backed': 'BATTERY_BACKED' } as const;
+const categoryFromDb = { SOLAR: 'Solar', MINI_GRID: 'Mini-grid', INDEPENDENT_POWER_PRODUCER: 'Independent Power Producer', COMMERCIAL_INDUSTRIAL: 'Commercial & Industrial', BATTERY_BACKED: 'Battery-backed' } as const;
+const verificationToDb = { 'Pending verification': 'PENDING_VERIFICATION', 'Verified (platform)': 'VERIFIED_PLATFORM', Rejected: 'REJECTED', Suspended: 'SUSPENDED' } as const;
+const verificationFromDb = { PENDING_VERIFICATION: 'Pending verification', VERIFIED_PLATFORM: 'Verified (platform)', REJECTED: 'Rejected', SUSPENDED: 'Suspended' } as const;
+const requestToDb = { Pending: 'PENDING', Accepted: 'ACCEPTED', Rejected: 'REJECTED', Active: 'ACTIVE', Completed: 'COMPLETED', Cancelled: 'CANCELLED' } as const;
+const requestFromDb = { PENDING: 'Pending', ACCEPTED: 'Accepted', REJECTED: 'Rejected', ACTIVE: 'Active', COMPLETED: 'Completed', CANCELLED: 'Cancelled' } as const;
+const paymentToDb = { Pending: 'PENDING', Submitted: 'SUBMITTED', Verified: 'VERIFIED', Failed: 'FAILED', Refunded: 'REFUNDED', 'Demo recorded': 'DEMO_RECORDED' } as const;
+const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFIED: 'Verified', FAILED: 'Failed', REFUNDED: 'Refunded', DEMO_RECORDED: 'Demo recorded' } as const;
+
+const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : value;
+const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
+const providerInclude = { user: true, serviceAreas: true, services: { include: { plans: true } }, reviews: true } as const;
+const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
+
+function userFromRecord(record: any): User {
+  return {
+    id: record.id, name: record.name, email: record.email, role: roleFromDb[record.role as keyof typeof roleFromDb],
+    state: record.consumerProfile?.state, city: record.consumerProfile?.city,
+    providerId: record.providerProfile?.id, createdAt: iso(record.createdAt),
+  };
+}
+function planFromRecord(record: any): Plan {
+  return { id: record.id, name: record.name, priceNGN: record.priceNGN, unit: record.unit, billing: record.billing, description: record.description };
+}
+function providerFromRecord(record: any): Provider {
+  const areas = new Map<string, string[]>();
+  for (const item of record.serviceAreas ?? []) areas.set(item.state, [...(areas.get(item.state) ?? []), item.city]);
+  const services: Service[] = (record.services ?? []).map((service: any) => ({
+    id: service.id, name: service.name, description: service.description,
+    category: categoryFromDb[service.category as keyof typeof categoryFromDb], residential: service.residential,
+    commercial: service.commercial, available: service.available, requirements: jsonArray(service.requirements),
+    plans: (service.plans ?? []).map(planFromRecord),
+  }));
+  const reviews: Review[] = (record.reviews ?? []).map((review: any) => ({ id: review.id, providerId: review.providerId, author: review.author, rating: review.rating, comment: review.comment, createdAt: iso(review.createdAt), demo: review.demo }));
+  const plans = services.flatMap((service) => service.plans);
+  return {
+    id: record.id, userId: record.userId, name: record.name, description: record.description,
+    category: categoryFromDb[record.category as keyof typeof categoryFromDb],
+    verification: verificationFromDb[record.verification as keyof typeof verificationFromDb], regulatoryNote: record.regulatoryNote,
+    serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities })), services, plans,
+    requirements: [...new Set(services.flatMap((service) => service.requirements))], residential: record.residential,
+    commercial: record.commercial, available: record.available, stellarPublicKey: record.stellarPublicKey ?? undefined,
+    rating: reviews.length ? Math.round((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length) * 10) / 10 : 0,
+    reviewCount: reviews.length, demo: false,
+  };
+}
+function requestFromRecord(record: any): ConnectionRequest {
+  return {
+    id: record.id, consumerId: record.consumer.userId, consumerName: record.consumer.user.name,
+    providerId: record.providerId, providerName: record.provider.name, planId: record.planId, planName: record.plan.name,
+    state: record.state, city: record.city, address: record.address, status: requestFromDb[record.status as keyof typeof requestFromDb],
+    note: record.note ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
+  };
+}
+function paymentFromRecord(record: any): Payment {
+  return {
+    id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId,
+    amountNGN: record.amountNGN, asset: record.asset, amountAsset: record.amountAsset,
+    status: paymentFromDb[record.status as keyof typeof paymentFromDb], network: record.network, demo: record.demo,
+    stellarTxHash: record.stellar?.txHash, stellarAccount: record.stellarSource ?? undefined,
+    stellarSource: record.stellarSource ?? undefined, stellarDestination: record.stellarDestination ?? undefined,
+    stellarMemo: record.stellarMemo ?? undefined, ledger: record.stellar?.ledger ?? undefined, createdAt: iso(record.createdAt),
+  };
+}
+
+export class PrismaStore implements Store {
+  readonly mode = 'postgres' as const;
+  constructor(private readonly db: any) {}
+
+  async findUserByEmail(email: string): Promise<AuthUser | undefined> {
+    const record = await this.db.user.findUnique({ where: { email: email.toLowerCase() }, include: { consumerProfile: true, providerProfile: true } });
+    return record ? { ...userFromRecord(record), passwordHash: record.passwordHash } : undefined;
+  }
+  async findUserById(userId: string): Promise<User | undefined> {
+    const record = await this.db.user.findUnique({ where: { id: userId }, include: { consumerProfile: true, providerProfile: true } });
+    return record ? userFromRecord(record) : undefined;
+  }
+  async createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User> {
+    const existing = await this.db.user.findUnique({ where: { email: input.email.toLowerCase() } });
+    if (existing) throw new DomainError('An account with this email already exists.', 409);
+    const record = await this.db.user.create({ data: {
+      name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: roleToDb[input.role],
+      consumerProfile: input.role === 'consumer' ? { create: { state: input.state!, city: input.city! } } : undefined,
+      providerProfile: input.role === 'provider' && input.provider ? { create: {
+        name: input.provider.name, description: input.provider.description, category: categoryToDb[input.provider.category],
+        regulatoryNote: input.provider.regulatoryNote, residential: input.provider.residential, commercial: input.provider.commercial,
+        available: input.provider.available, stellarPublicKey: input.provider.stellarPublicKey,
+        serviceAreas: { create: input.provider.serviceAreas.flatMap((area) => area.cities.map((city) => ({ state: area.state, city }))) },
+      } } : undefined,
+    }, include: { consumerProfile: true, providerProfile: true } });
+    if (input.role === 'provider' && input.provider) await this.db.verificationRecord.create({ data: { providerId: record.providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
+    await this.addAudit(userFromRecord(record), 'account.registered', `${input.role} account ${record.email}`);
+    return userFromRecord(record);
+  }
+  async updateUserLocation(userId: string, state: string, city: string): Promise<User> {
+    await this.db.consumerProfile.update({ where: { userId }, data: { state, city } });
+    return (await this.findUserById(userId))!;
+  }
+  async listProviders(filters: ProviderFilters = {}): Promise<Provider[]> {
+    const records = await this.db.providerProfile.findMany({ include: providerInclude, orderBy: { createdAt: 'desc' } });
+    let providers: Provider[] = records.map((record: any) => providerFromRecord(record));
+    if (filters.state) providers = providers.filter((provider) => provider.serviceAreas.some((area) => area.state === filters.state && (!filters.city || area.cities.includes(filters.city!))));
+    else if (filters.city) providers = providers.filter((provider) => provider.serviceAreas.some((area) => area.cities.includes(filters.city!)));
+    if (filters.category) providers = providers.filter((provider) => provider.category === filters.category);
+    if (filters.availability === 'available') providers = providers.filter((provider) => provider.available);
+    if (filters.availability === 'unavailable') providers = providers.filter((provider) => !provider.available);
+    if (filters.customer === 'residential') providers = providers.filter((provider) => provider.residential);
+    if (filters.customer === 'commercial') providers = providers.filter((provider) => provider.commercial);
+    if (filters.billing) providers = providers.filter((provider) => provider.plans.some((plan) => plan.billing === filters.billing));
+    return providers;
+  }
+  async getProvider(providerId: string): Promise<Provider | undefined> {
+    const record = await this.db.providerProfile.findUnique({ where: { id: providerId }, include: providerInclude });
+    return record ? providerFromRecord(record) : undefined;
+  }
+  async getProviderByUser(userId: string): Promise<Provider | undefined> {
+    const record = await this.db.providerProfile.findUnique({ where: { userId }, include: providerInclude });
+    return record ? providerFromRecord(record) : undefined;
+  }
+  async updateProvider(userId: string, input: ProviderInput): Promise<Provider> {
+    const existing = await this.db.providerProfile.findUnique({ where: { userId } });
+    if (!existing) throw new DomainError('Provider profile not found.', 404);
+    await this.db.$transaction([
+      this.db.providerProfile.update({ where: { id: existing.id }, data: {
+        name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
+        residential: input.residential, commercial: input.commercial, available: input.available, stellarPublicKey: input.stellarPublicKey || null,
+      } }),
+      this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
+      this.db.providerServiceArea.createMany({ data: input.serviceAreas.flatMap((area) => area.cities.map((city) => ({ providerId: existing.id, state: area.state, city }))) }),
+    ]);
+    return (await this.getProvider(existing.id))!;
+  }
+  async createService(userId: string, input: ServiceInput): Promise<Service> {
+    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    const record = await this.db.electricService.create({ data: { providerId: provider.id, name: input.name, description: input.description, category: categoryToDb[input.category], requirements: input.requirements, residential: input.residential, commercial: input.commercial, available: input.available }, include: { plans: true } });
+    return { id: record.id, name: record.name, description: record.description, category: input.category, residential: record.residential, commercial: record.commercial, available: record.available, requirements: input.requirements, plans: [] };
+  }
+  async updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service> {
+    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
+    const service = await this.db.electricService.findFirst({ where: { id: serviceId, providerId: provider?.id }, include: { plans: true } });
+    if (!service) throw new DomainError('Service not found.', 404);
+    const record = await this.db.electricService.update({ where: { id: serviceId }, data: {
+      ...(input.name !== undefined ? { name: input.name } : {}), ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.category !== undefined ? { category: categoryToDb[input.category] } : {}), ...(input.requirements !== undefined ? { requirements: input.requirements } : {}),
+      ...(input.residential !== undefined ? { residential: input.residential } : {}), ...(input.commercial !== undefined ? { commercial: input.commercial } : {}),
+      ...(input.available !== undefined ? { available: input.available } : {}),
+    }, include: { plans: true } });
+    return { id: record.id, name: record.name, description: record.description, category: input.category ?? categoryFromDb[record.category as keyof typeof categoryFromDb], residential: record.residential, commercial: record.commercial, available: record.available, requirements: jsonArray(record.requirements), plans: record.plans.map(planFromRecord) };
+  }
+  async createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan> {
+    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
+    const service = await this.db.electricService.findFirst({ where: { id: serviceId, providerId: provider?.id } });
+    if (!service) throw new DomainError('Service not found.', 404);
+    const record = await this.db.pricingPlan.create({ data: { serviceId, name: input.name, priceNGN: input.priceNGN, unit: input.unit, billing: input.billing, description: input.description } });
+    return planFromRecord(record);
+  }
+  async updatePlan(userId: string, planId: string, input: Partial<PlanInput>): Promise<Plan> {
+    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
+    const plan = await this.db.pricingPlan.findFirst({ where: { id: planId, service: { providerId: provider?.id } } });
+    if (!plan) throw new DomainError('Plan not found.', 404);
+    const record = await this.db.pricingPlan.update({ where: { id: planId }, data: {
+      ...(input.name !== undefined ? { name: input.name } : {}), ...(input.priceNGN !== undefined ? { priceNGN: input.priceNGN } : {}),
+      ...(input.unit !== undefined ? { unit: input.unit } : {}), ...(input.billing !== undefined ? { billing: input.billing } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+    } });
+    return planFromRecord(record);
+  }
+  async listRequests(user: User): Promise<ConnectionRequest[]> {
+    if (user.role === 'provider' && !user.providerId) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const records = await this.db.connectionRequest.findMany({ where, include: requestInclude, orderBy: { createdAt: 'desc' } });
+    return records.map(requestFromRecord);
+  }
+  async createRequest(input: { consumer: User; providerId: string; planId: string; state: string; city: string; address: string; note?: string }): Promise<ConnectionRequest> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create requests.', 403);
+    const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    const listed = providerFromRecord(provider);
+    if (!listed.available || listed.verification !== 'Verified (platform)') throw new DomainError('This provider is not available for requests.', 409);
+    if (!listed.plans.some((plan) => plan.id === input.planId)) throw new DomainError('Plan not found.', 404);
+    if (!listed.services.some((service) => service.available && service.plans.some((plan) => plan.id === input.planId))) throw new DomainError('This service is currently paused.', 409);
+    if (!listed.serviceAreas.some((area) => area.state === input.state && area.cities.includes(input.city))) throw new DomainError('This provider does not serve the selected location.', 409);
+    const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
+    if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+    const record = await this.db.connectionRequest.create({ data: { consumerId: consumer.id, providerId: provider.id, planId: input.planId, state: input.state, city: input.city, address: input.address, note: input.note }, include: requestInclude });
+    await this.addAudit(input.consumer, 'request.created', `${record.id} → ${provider.name}`);
+    return requestFromRecord(record);
+  }
+  async transitionRequest(requestId: string, status: RequestStatus, actor: User): Promise<ConnectionRequest> {
+    const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: requestInclude });
+    if (!record) throw new DomainError('Request not found.', 404);
+    const request = requestFromRecord(record);
+    if (actor.role === 'provider' && request.providerId !== actor.providerId) throw new DomainError('You cannot manage this provider request.', 403);
+    if (actor.role === 'consumer' && request.consumerId !== actor.id) throw new DomainError('You cannot manage this request.', 403);
+    const allowed: Record<RequestStatus, RequestStatus[]> = { Pending: ['Accepted', 'Rejected', 'Cancelled'], Accepted: ['Active', 'Rejected', 'Cancelled', 'Completed'], Rejected: [], Active: ['Completed', 'Cancelled'], Completed: [], Cancelled: [] };
+    if (!allowed[request.status].includes(status)) throw new DomainError(`Cannot change request from ${request.status} to ${status}.`, 409);
+    if (actor.role === 'consumer' && status !== 'Cancelled') throw new DomainError('Consumers can only cancel their own requests.', 403);
+    await this.db.connectionRequest.update({ where: { id: requestId }, data: { status: requestToDb[status] } });
+    if (status === 'Active') await this.db.subscription.upsert({ where: { requestId }, update: { status: 'ACTIVE' }, create: { requestId, consumerId: record.consumerId, providerId: record.providerId, planId: record.planId, status: 'ACTIVE' } });
+    if (status === 'Completed' || status === 'Cancelled') await this.db.subscription.updateMany({ where: { requestId }, data: { status: 'ENDED', endedAt: new Date() } });
+    await this.addAudit(actor, 'request.status_changed', `${requestId} → ${status}`);
+    return (await this.listRequests(actor)).find((item) => item.id === requestId) ?? { ...request, status };
+  }
+  async listSubscriptions(user: User): Promise<Subscription[]> {
+    if (user.role === 'provider' && !user.providerId) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const records = await this.db.subscription.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, plan: true }, orderBy: { startedAt: 'desc' } });
+    return records.map((record: any) => ({ id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status: record.status === 'ACTIVE' ? 'Active' : record.status === 'PAUSED' ? 'Paused' : 'Ended', startedAt: iso(record.startedAt) }));
+  }
+  async updateSubscription(subscriptionId: string, status: Subscription['status'], actor: User): Promise<Subscription> {
+    const existing = await this.db.subscription.findUnique({ where: { id: subscriptionId }, include: { consumer: { include: { user: true } }, provider: true, plan: true } });
+    if (!existing) throw new DomainError('Subscription not found.', 404);
+    if (actor.role === 'consumer') {
+      if (existing.consumer.userId !== actor.id) throw new DomainError('You cannot manage this subscription.', 403);
+      if (status !== 'Ended') throw new DomainError('Consumers can end their own subscriptions.', 403);
+      await this.db.connectionRequest.updateMany({ where: { id: existing.requestId, status: { in: ['ACCEPTED', 'ACTIVE'] } }, data: { status: 'CANCELLED', updatedAt: new Date() } });
+    } else {
+      if (actor.role === 'provider' && existing.providerId !== actor.providerId) throw new DomainError('You cannot manage this subscription.', 403);
+      if (!['provider', 'admin'].includes(actor.role)) throw new DomainError('Only consumers, providers or administrators can manage subscriptions.', 403);
+    }
+    const dbStatus = status === 'Active' ? 'ACTIVE' : status === 'Paused' ? 'PAUSED' : 'ENDED';
+    const record = await this.db.subscription.update({ where: { id: subscriptionId }, data: { status: dbStatus, ...(status === 'Ended' ? { endedAt: new Date() } : {}) }, include: { consumer: { include: { user: true } }, provider: true, plan: true } });
+    await this.addAudit(actor, 'subscription.status_changed', `${subscriptionId} → ${status}`);
+    return { id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status, startedAt: iso(record.startedAt) };
+  }
+  async listPayments(user: User): Promise<Payment[]> {
+    if (user.role === 'provider' && !user.providerId) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const records = await this.db.payment.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, stellar: true }, orderBy: { createdAt: 'desc' } });
+    return records.map(paymentFromRecord);
+  }
+  private async payableRequest(consumer: User, requestId: string) {
+    const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: { ...requestInclude, provider: { include: providerInclude } } });
+    if (!record || record.consumer.userId !== consumer.id) throw new DomainError('Request not found.', 404);
+    if (!['ACCEPTED', 'ACTIVE'].includes(record.status)) throw new DomainError('A request must be accepted before payment.', 409);
+    return record;
+  }
+  async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
+    const record = await this.payableRequest(input.consumer, input.requestId);
+    const created = await this.db.payment.create({ data: { requestId: record.id, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    await this.addAudit(input.consumer, 'payment.demo_recorded', `${created.id}; no blockchain transaction`);
+    return paymentFromRecord(created);
+  }
+  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment> {
+    const record = await this.payableRequest(input.consumer, input.requestId);
+    if (!record.provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    return paymentFromRecord(created);
+  }
+  async updatePayment(paymentId: string, input: { status: Payment['status']; stellarTxHash?: string; ledger?: number }): Promise<Payment> {
+    const updated = await this.db.payment.update({ where: { id: paymentId }, data: { status: paymentToDb[input.status] }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    if (input.stellarTxHash) await this.db.stellarTransaction.upsert({ where: { paymentId }, update: { txHash: input.stellarTxHash, status: input.status, ledger: input.ledger ?? null, network: updated.network }, create: { paymentId, txHash: input.stellarTxHash, status: input.status, ledger: input.ledger ?? null, network: updated.network } });
+    await this.addAudit(undefined, 'payment.status_changed', `${paymentId} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
+    const record = await this.db.payment.findUnique({ where: { id: paymentId }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    return paymentFromRecord(record);
+  }
+  async listReviews(providerId: string): Promise<Review[]> {
+    const records = await this.db.customerReview.findMany({ where: { providerId }, orderBy: { createdAt: 'desc' } });
+    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, author: record.author, rating: record.rating, comment: record.comment, createdAt: iso(record.createdAt), demo: record.demo }));
+  }
+  async createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can review providers.', 403);
+    const record = await this.db.customerReview.create({ data: { providerId: input.providerId, author: input.consumer.name, rating: input.rating, comment: input.comment, demo: false } });
+    return { id: record.id, providerId: record.providerId, author: record.author, rating: record.rating, comment: record.comment, createdAt: iso(record.createdAt), demo: record.demo };
+  }
+  async listComplaints(user: User): Promise<Complaint[]> {
+    const provider = user.providerId ? await this.db.providerProfile.findUnique({ where: { id: user.providerId } }) : undefined;
+    const where = user.role === 'admin' ? {} : { OR: [{ reporter: user.email }, { target: user.email }, ...(provider ? [{ target: provider.name }] : [])] };
+    const records = await this.db.complaint.findMany({ where, orderBy: { createdAt: 'desc' } });
+    return records.map((record: any) => ({ id: record.id, reporter: record.reporter, target: record.target, category: record.category, details: record.details, status: record.status === 'OPEN' ? 'Open' : record.status === 'INVESTIGATING' ? 'Investigating' : 'Resolved', createdAt: iso(record.createdAt) }));
+  }
+  async createComplaint(input: { reporter: string; target: string; category: string; details: string }): Promise<Complaint> {
+    const record = await this.db.complaint.create({ data: input });
+    return { id: record.id, reporter: record.reporter, target: record.target, category: record.category, details: record.details, status: 'Open', createdAt: iso(record.createdAt) };
+  }
+  async updateComplaint(complaintId: string, status: Complaint['status'], actor: User): Promise<Complaint> {
+    if (actor.role !== 'admin') throw new DomainError('Only administrators can update complaints.', 403);
+    const dbStatus = status === 'Open' ? 'OPEN' : status === 'Investigating' ? 'INVESTIGATING' : 'RESOLVED';
+    const record = await this.db.complaint.update({ where: { id: complaintId }, data: { status: dbStatus } });
+    await this.addAudit(actor, 'complaint.updated', `${complaintId} → ${status}`);
+    return { id: record.id, reporter: record.reporter, target: record.target, category: record.category, details: record.details, status, createdAt: iso(record.createdAt) };
+  }
+  async listVerificationRecords(providerId?: string): Promise<VerificationRecord[]> {
+    const records = await this.db.verificationRecord.findMany({ where: providerId ? { providerId } : {}, include: { reviewer: true }, orderBy: { createdAt: 'desc' } });
+    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, status: verificationFromDb[record.status as keyof typeof verificationFromDb], note: record.note, documents: record.documents, reviewer: record.reviewer?.name, createdAt: iso(record.createdAt) }));
+  }
+  async verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider> {
+    if (input.reviewer.role !== 'admin') throw new DomainError('Only administrators can verify providers.', 403);
+    if (input.status === 'Verified (platform)' && (!Array.isArray(input.documents) || input.documents.length === 0)) throw new DomainError('Supporting document metadata is required for platform verification.', 400);
+    const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId } });
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    await this.db.$transaction([
+      this.db.providerProfile.update({ where: { id: provider.id }, data: { verification: verificationToDb[input.status] } }),
+      this.db.verificationRecord.create({ data: { providerId: provider.id, status: verificationToDb[input.status], note: input.note, documents: input.documents as any, reviewerId: input.reviewer.id } }),
+    ]);
+    await this.addAudit(input.reviewer, 'provider.verification_changed', `${provider.name} → ${input.status}`);
+    return (await this.getProvider(provider.id))!;
+  }
+  async listAuditLogs(): Promise<AuditEntry[]> {
+    const records = await this.db.auditLog.findMany({ include: { actor: true }, orderBy: { createdAt: 'desc' } });
+    return records.map((record: any) => ({ id: record.id, actor: record.actor?.name ?? 'System', action: record.action, detail: record.detail, createdAt: iso(record.createdAt) }));
+  }
+  async addAudit(actor: User | undefined, action: string, detail: string): Promise<void> {
+    await this.db.auditLog.create({ data: { actorId: actor?.id, action, detail } });
+  }
+  async listUsers(role?: Role): Promise<User[]> {
+    const records = await this.db.user.findMany({ where: role ? { role: roleToDb[role] } : {}, include: { consumerProfile: true, providerProfile: true }, orderBy: { createdAt: 'desc' } });
+    return records.map(userFromRecord);
+  }
+}

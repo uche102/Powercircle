@@ -1,0 +1,293 @@
+import { randomUUID } from 'node:crypto';
+import { Keypair } from '@stellar/stellar-sdk';
+import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
+import { DomainError } from './errors.js';
+import type {
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, Plan, PlanInput,
+  Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
+  Store, Subscription, User, VerificationRecord, VerificationStatus,
+} from '../types.js';
+
+type StoredUser = AuthUser;
+
+const clone = <T>(value: T): T => structuredClone(value);
+const now = () => new Date().toISOString();
+const id = (prefix: string) => `${prefix}-${randomUUID()}`;
+const publicUser = ({ passwordHash: _passwordHash, ...user }: StoredUser): User => clone(user);
+
+function flatten(provider: Provider) {
+  provider.plans = provider.services.flatMap((service) => service.plans);
+  provider.requirements = [...new Set(provider.services.flatMap((service) => service.requirements))];
+}
+
+export class DemoStore implements Store {
+  readonly mode = 'demo' as const;
+  private users = new Map<string, StoredUser>();
+  private providers = new Map<string, Provider>();
+  private requests = new Map<string, ConnectionRequest>();
+  private subscriptions = new Map<string, Subscription>();
+  private payments = new Map<string, Payment>();
+  private reviews: Review[] = clone(DEMO_REVIEWS);
+  private complaints: Complaint[] = [];
+  private verificationRecords: VerificationRecord[] = [];
+  private audits: AuditEntry[] = [];
+
+  constructor() {
+    this.seed();
+  }
+
+  private seed() {
+    const addUser = (user: StoredUser) => this.users.set(user.id, user);
+    addUser({ id: 'demo-consumer', name: 'Ada Demo Consumer', email: 'consumer@demo.powercircle', passwordHash: '', role: 'consumer', state: 'Enugu', city: 'Enugu', createdAt: '2026-01-05T09:00:00.000Z' });
+    addUser({ id: 'demo-admin', name: 'Platform Demo Admin', email: 'admin@demo.powercircle', passwordHash: '', role: 'admin', createdAt: '2026-01-05T09:00:00.000Z' });
+    for (const provider of clone(DEMO_PROVIDERS)) {
+      // Only public addresses are retained. Random private keys are discarded immediately.
+      provider.stellarPublicKey = Keypair.random().publicKey();
+      flatten(provider);
+      this.providers.set(provider.id, provider);
+      addUser({ id: provider.userId, name: provider.name, email: `${provider.id.replace('demo-provider-', '')}@demo.powercircle`, passwordHash: '', role: 'provider', providerId: provider.id, createdAt: '2026-01-05T09:00:00.000Z' });
+      this.verificationRecords.push({ id: `demo-verification-${provider.id}`, providerId: provider.id, status: provider.verification, note: provider.regulatoryNote, documents: [{ name: 'DEMONSTRATION document', type: 'demo' }], reviewer: 'demo-admin', createdAt: '2026-01-06T09:00:00.000Z' });
+    }
+    const pending: ConnectionRequest = {
+      id: 'demo-request-pending', consumerId: 'demo-consumer', consumerName: 'Ada Demo Consumer',
+      providerId: 'demo-provider-greengrid', providerName: 'GreenGrid Demo', planId: 'demo-plan-greengrid-monthly', planName: 'Home monthly plan',
+      state: 'Enugu', city: 'Enugu', address: 'Demo address, Enugu', status: 'Pending', createdAt: '2026-03-10T09:00:00.000Z', updatedAt: '2026-03-10T09:00:00.000Z', note: 'Demonstration request.',
+    };
+    const active: ConnectionRequest = { ...pending, id: 'demo-request-active', planId: 'demo-plan-greengrid-prepaid', planName: 'Prepaid energy top-up', status: 'Active', createdAt: '2026-03-08T09:00:00.000Z', updatedAt: '2026-03-09T09:00:00.000Z' };
+    this.requests.set(pending.id, pending);
+    this.requests.set(active.id, active);
+    this.subscriptions.set('demo-subscription-active', { id: 'demo-subscription-active', requestId: active.id, consumerId: active.consumerId, providerId: active.providerId, planName: active.planName, status: 'Active', startedAt: active.updatedAt });
+    this.payments.set('demo-payment-recorded', { id: 'demo-payment-recorded', requestId: active.id, consumerId: active.consumerId, providerId: active.providerId, amountNGN: 5000, asset: 'DEMO-NGN', amountAsset: '5000 DEMO-NGN', status: 'Demo recorded', network: 'demo', demo: true, createdAt: '2026-03-09T10:00:00.000Z' });
+    this.audits.push({ id: 'demo-audit-seed', actor: 'System', action: 'Demo data seeded', detail: 'Fictional marketplace records; no real provider or supply claim.', createdAt: now() });
+  }
+
+  async findUserByEmail(email: string): Promise<AuthUser | undefined> {
+    const user = [...this.users.values()].find((item) => item.email.toLowerCase() === email.toLowerCase());
+    return user ? clone(user) : undefined;
+  }
+  async findUserById(userId: string): Promise<User | undefined> {
+    const user = this.users.get(userId);
+    return user ? publicUser(user) : undefined;
+  }
+  async createUser(input: { name: string; email: string; passwordHash: string; role: 'consumer' | 'provider' | 'admin'; state?: string; city?: string; provider?: ProviderInput }): Promise<User> {
+    if ([...this.users.values()].some((user) => user.email.toLowerCase() === input.email.toLowerCase())) throw new DomainError('An account with this email already exists.', 409);
+    const userId = id('user');
+    const user: StoredUser = { id: userId, name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: input.role, state: input.state, city: input.city, createdAt: now() };
+    if (input.role === 'provider') {
+      if (!input.provider) throw new DomainError('Provider profile details are required.', 400);
+      const provider: Provider = { id: id('provider'), userId, ...clone(input.provider), verification: 'Pending verification', services: [], plans: [], requirements: [], rating: 0, reviewCount: 0, demo: false };
+      flatten(provider);
+      this.providers.set(provider.id, provider);
+      user.providerId = provider.id;
+      this.verificationRecords.push({ id: id('verification'), providerId: provider.id, status: 'Pending verification', note: 'Awaiting platform document review.', documents: [], createdAt: now() });
+    }
+    this.users.set(userId, user);
+    await this.addAudit(undefined, 'account.registered', `${input.role} account ${user.email}`);
+    return publicUser(user);
+  }
+  async updateUserLocation(userId: string, state: string, city: string): Promise<User> {
+    const user = this.users.get(userId);
+    if (!user) throw new DomainError('User not found.', 404);
+    user.state = state; user.city = city;
+    return publicUser(user);
+  }
+  async listProviders(filters: ProviderFilters = {}): Promise<Provider[]> {
+    let result = [...this.providers.values()];
+    if (filters.state) result = result.filter((provider) => provider.serviceAreas.some((area) => area.state === filters.state && (!filters.city || area.cities.includes(filters.city!))));
+    else if (filters.city) result = result.filter((provider) => provider.serviceAreas.some((area) => area.cities.includes(filters.city!)));
+    if (filters.category) result = result.filter((provider) => provider.category === filters.category);
+    if (filters.availability === 'available') result = result.filter((provider) => provider.available);
+    if (filters.availability === 'unavailable') result = result.filter((provider) => !provider.available);
+    if (filters.customer === 'residential') result = result.filter((provider) => provider.residential);
+    if (filters.customer === 'commercial') result = result.filter((provider) => provider.commercial);
+    if (filters.billing) result = result.filter((provider) => provider.plans.some((plan) => plan.billing === filters.billing));
+    return clone(result);
+  }
+  async getProvider(providerId: string): Promise<Provider | undefined> {
+    const provider = this.providers.get(providerId);
+    return provider ? clone(provider) : undefined;
+  }
+  async getProviderByUser(userId: string): Promise<Provider | undefined> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    return provider ? clone(provider) : undefined;
+  }
+  async updateProvider(userId: string, input: ProviderInput): Promise<Provider> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    Object.assign(provider, clone(input));
+    flatten(provider);
+    await this.addAudit(await this.findUserById(userId), 'provider.profile_updated', provider.name);
+    return clone(provider);
+  }
+  async createService(userId: string, input: ServiceInput): Promise<Service> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    const service: Service = { id: id('service'), ...clone(input), plans: [] };
+    provider.services.push(service); flatten(provider);
+    return clone(service);
+  }
+  async updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    const service = provider?.services.find((item) => item.id === serviceId);
+    if (!provider || !service) throw new DomainError('Service not found.', 404);
+    Object.assign(service, clone(input)); flatten(provider);
+    return clone(service);
+  }
+  async createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    const service = provider?.services.find((item) => item.id === serviceId);
+    if (!provider || !service) throw new DomainError('Service not found.', 404);
+    const plan: Plan = { id: id('plan'), ...clone(input) };
+    service.plans.push(plan); flatten(provider);
+    return clone(plan);
+  }
+  async updatePlan(userId: string, planId: string, input: Partial<PlanInput>): Promise<Plan> {
+    const provider = [...this.providers.values()].find((item) => item.userId === userId);
+    for (const service of provider?.services ?? []) {
+      const plan = service.plans.find((item) => item.id === planId);
+      if (plan && provider) { Object.assign(plan, clone(input)); flatten(provider); return clone(plan); }
+    }
+    throw new DomainError('Plan not found.', 404);
+  }
+  async listRequests(user: User): Promise<ConnectionRequest[]> {
+    let result = [...this.requests.values()];
+    if (user.role === 'consumer') result = result.filter((request) => request.consumerId === user.id);
+    if (user.role === 'provider') result = result.filter((request) => request.providerId === user.providerId);
+    return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+  }
+  async createRequest(input: { consumer: User; providerId: string; planId: string; state: string; city: string; address: string; note?: string }): Promise<ConnectionRequest> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create requests.', 403);
+    const provider = this.providers.get(input.providerId);
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    if (!provider.available || provider.verification !== 'Verified (platform)') throw new DomainError('This demonstration provider is not available for requests.', 409);
+    const plan = provider.plans.find((item) => item.id === input.planId);
+    if (!plan) throw new DomainError('Plan not found.', 404);
+    if (!provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) throw new DomainError('This service is currently paused.', 409);
+    const covered = provider.serviceAreas.some((area) => area.state === input.state && area.cities.includes(input.city));
+    if (!covered) throw new DomainError('This provider does not list service coverage for the selected location.', 409);
+    const request: ConnectionRequest = { id: id('request'), consumerId: input.consumer.id, consumerName: input.consumer.name, providerId: provider.id, providerName: provider.name, planId: plan.id, planName: plan.name, state: input.state, city: input.city, address: input.address, status: 'Pending', note: input.note, createdAt: now(), updatedAt: now() };
+    this.requests.set(request.id, request);
+    await this.addAudit(input.consumer, 'request.created', `${request.id} → ${provider.name}`);
+    return clone(request);
+  }
+  async transitionRequest(requestId: string, status: RequestStatus, actor: User): Promise<ConnectionRequest> {
+    const request = this.requests.get(requestId);
+    if (!request) throw new DomainError('Request not found.', 404);
+    if (actor.role === 'provider' && request.providerId !== actor.providerId) throw new DomainError('You cannot manage this provider request.', 403);
+    if (actor.role === 'consumer' && request.consumerId !== actor.id) throw new DomainError('You cannot manage this request.', 403);
+    if (actor.role !== 'admin' && actor.role !== 'provider' && actor.role !== 'consumer') throw new DomainError('Not authorized.', 403);
+    const allowed: Record<RequestStatus, RequestStatus[]> = { Pending: ['Accepted', 'Rejected', 'Cancelled'], Accepted: ['Active', 'Rejected', 'Cancelled', 'Completed'], Rejected: [], Active: ['Completed', 'Cancelled'], Completed: [], Cancelled: [] };
+    if (!allowed[request.status].includes(status)) throw new DomainError(`Cannot change request from ${request.status} to ${status}.`, 409);
+    if (actor.role === 'consumer' && !['Cancelled'].includes(status)) throw new DomainError('Consumers can only cancel their own requests.', 403);
+    request.status = status; request.updatedAt = now();
+    const subscription = [...this.subscriptions.values()].find((item) => item.requestId === request.id);
+    if (status === 'Active' && !subscription) {
+      const subscriptionId = id('subscription');
+      this.subscriptions.set(subscriptionId, { id: subscriptionId, requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, planName: request.planName, status: 'Active', startedAt: now() });
+    }
+    if ((status === 'Completed' || status === 'Cancelled') && subscription) subscription.status = 'Ended';
+    await this.addAudit(actor, 'request.status_changed', `${request.id} → ${status}`);
+    return clone(request);
+  }
+  async listSubscriptions(user: User): Promise<Subscription[]> {
+    let result = [...this.subscriptions.values()];
+    if (user.role === 'consumer') result = result.filter((item) => item.consumerId === user.id);
+    if (user.role === 'provider') result = result.filter((item) => item.providerId === user.providerId);
+    return clone(result);
+  }
+  async updateSubscription(subscriptionId: string, status: Subscription['status'], actor: User): Promise<Subscription> {
+    const subscription = [...this.subscriptions.values()].find((item) => item.id === subscriptionId);
+    if (!subscription) throw new DomainError('Subscription not found.', 404);
+    if (actor.role === 'consumer') {
+      if (subscription.consumerId !== actor.id) throw new DomainError('You cannot manage this subscription.', 403);
+      if (status !== 'Ended') throw new DomainError('Consumers can end their own subscriptions.', 403);
+      const request = this.requests.get(subscription.requestId);
+      if (request && ['Accepted', 'Active'].includes(request.status)) { request.status = 'Cancelled'; request.updatedAt = now(); }
+    } else {
+      if (actor.role === 'provider' && subscription.providerId !== actor.providerId) throw new DomainError('You cannot manage this subscription.', 403);
+      if (!['provider', 'admin'].includes(actor.role)) throw new DomainError('Only consumers, providers or administrators can manage subscriptions.', 403);
+    }
+    subscription.status = status;
+    await this.addAudit(actor, 'subscription.status_changed', `${subscription.id} → ${status}`);
+    return clone(subscription);
+  }
+  async listPayments(user: User): Promise<Payment[]> {
+    let result = [...this.payments.values()];
+    if (user.role === 'consumer') result = result.filter((item) => item.consumerId === user.id);
+    if (user.role === 'provider') result = result.filter((item) => item.providerId === user.providerId);
+    return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+  }
+  private async payableRequest(consumer: User, requestId: string) {
+    const request = this.requests.get(requestId);
+    if (!request || request.consumerId !== consumer.id) throw new DomainError('Request not found.', 404);
+    if (!['Accepted', 'Active'].includes(request.status)) throw new DomainError('A request must be accepted before payment.', 409);
+    const provider = this.providers.get(request.providerId);
+    const plan = provider?.plans.find((item) => item.id === request.planId);
+    if (!provider || !plan) throw new DomainError('Provider or plan not found.', 404);
+    return { request, provider, plan };
+  }
+  async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
+    const { request, plan } = await this.payableRequest(input.consumer, input.requestId);
+    const payment: Payment = { id: id('payment'), requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now() };
+    this.payments.set(payment.id, payment);
+    await this.addAudit(input.consumer, 'payment.demo_recorded', `${payment.id}; no blockchain transaction`);
+    return clone(payment);
+  }
+  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment> {
+    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
+    if (!provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    const payment: Payment = { id: paymentId, requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now() };
+    this.payments.set(payment.id, payment);
+    return clone(payment);
+  }
+  async updatePayment(paymentId: string, input: { status: Payment['status']; stellarTxHash?: string; ledger?: number }): Promise<Payment> {
+    const payment = this.payments.get(paymentId);
+    if (!payment) throw new DomainError('Payment not found.', 404);
+    Object.assign(payment, input);
+    await this.addAudit(undefined, 'payment.status_changed', `${payment.id} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
+    return clone(payment);
+  }
+  async listReviews(providerId: string): Promise<Review[]> { return clone(this.reviews.filter((review) => review.providerId === providerId)); }
+  async createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can review providers.', 403);
+    if (!this.providers.has(input.providerId)) throw new DomainError('Provider not found.', 404);
+    const review: Review = { id: id('review'), providerId: input.providerId, author: input.consumer.name, rating: input.rating, comment: input.comment, createdAt: now(), demo: false };
+    this.reviews.push(review);
+    const provider = this.providers.get(input.providerId)!;
+    const ratings = this.reviews.filter((item) => item.providerId === input.providerId);
+    provider.reviewCount = ratings.length; provider.rating = Math.round((ratings.reduce((sum, item) => sum + item.rating, 0) / ratings.length) * 10) / 10;
+    return clone(review);
+  }
+  async listComplaints(user: User): Promise<Complaint[]> {
+    if (user.role === 'admin') return clone(this.complaints);
+    const provider = user.providerId ? this.providers.get(user.providerId) : undefined;
+    return clone(this.complaints.filter((item) => item.reporter === user.email || item.target === user.email || item.target === provider?.name));
+  }
+  async createComplaint(input: { reporter: string; target: string; category: string; details: string }): Promise<Complaint> {
+    const complaint: Complaint = { id: id('complaint'), ...clone(input), status: 'Open', createdAt: now() };
+    this.complaints.push(complaint); return clone(complaint);
+  }
+  async updateComplaint(complaintId: string, status: Complaint['status'], actor: User): Promise<Complaint> {
+    if (actor.role !== 'admin') throw new DomainError('Only administrators can update complaints.', 403);
+    const complaint = this.complaints.find((item) => item.id === complaintId);
+    if (!complaint) throw new DomainError('Complaint not found.', 404);
+    complaint.status = status;
+    await this.addAudit(actor, 'complaint.updated', `${complaint.id} → ${status}`);
+    return clone(complaint);
+  }
+  async listVerificationRecords(providerId?: string): Promise<VerificationRecord[]> { return clone(this.verificationRecords.filter((record) => !providerId || record.providerId === providerId)); }
+  async verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider> {
+    if (input.reviewer.role !== 'admin') throw new DomainError('Only administrators can verify providers.', 403);
+    if (input.status === 'Verified (platform)' && (!Array.isArray(input.documents) || input.documents.length === 0)) throw new DomainError('Supporting document metadata is required for platform verification.', 400);
+    const provider = this.providers.get(input.providerId);
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    provider.verification = input.status;
+    this.verificationRecords.push({ id: id('verification'), providerId: provider.id, status: input.status, note: input.note, documents: clone(input.documents), reviewer: input.reviewer.id, createdAt: now() });
+    await this.addAudit(input.reviewer, 'provider.verification_changed', `${provider.name} → ${input.status}`);
+    return clone(provider);
+  }
+  async listAuditLogs(): Promise<AuditEntry[]> { return clone(this.audits.sort((a, b) => b.createdAt.localeCompare(a.createdAt))); }
+  async addAudit(actor: User | undefined, action: string, detail: string): Promise<void> { this.audits.push({ id: id('audit'), actor: actor?.name ?? 'System', action, detail, createdAt: now() }); }
+  async listUsers(role?: 'consumer' | 'provider' | 'admin'): Promise<User[]> { return clone([...this.users.values()].filter((user) => !role || user.role === role).map(publicUser)); }
+}

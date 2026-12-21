@@ -1,0 +1,45 @@
+import { z } from 'zod';
+import { DomainError } from './errors.js';
+
+export const categorySchema = z.enum(['Solar', 'Mini-grid', 'Independent Power Producer', 'Commercial & Industrial', 'Battery-backed']);
+export const serviceAreaSchema = z.object({ state: z.string().min(2).max(80), cities: z.array(z.string().min(2).max(80)).min(1).max(30) });
+export const providerInputSchema = z.object({
+  name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
+  serviceAreas: z.array(serviceAreaSchema).min(1).max(50), residential: z.boolean(), commercial: z.boolean(),
+  available: z.boolean(), regulatoryNote: z.string().min(10).max(1000), stellarPublicKey: z.string().max(100).optional().or(z.literal('')),
+});
+export const serviceInputSchema = z.object({
+  name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
+  residential: z.boolean(), commercial: z.boolean(), available: z.boolean(), requirements: z.array(z.string().min(2).max(200)).max(30),
+});
+export const planInputSchema = z.object({
+  name: z.string().min(2).max(120), priceNGN: z.number().int().positive().max(100000000), unit: z.string().min(2).max(80),
+  billing: z.enum(['Monthly', 'Prepaid', 'One-time']), description: z.string().min(5).max(1000),
+});
+export const registerSchema = z.object({
+  name: z.string().min(2).max(120), email: z.string().email().max(200), password: z.string().min(8).max(200),
+  role: z.enum(['consumer', 'provider']), state: z.string().max(80).optional(), city: z.string().max(80).optional(), provider: providerInputSchema.optional(),
+}).superRefine((value, ctx) => {
+  if (value.role === 'consumer' && (!value.state || !value.city)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'State and city are required for consumers.' });
+  if (value.role === 'provider' && !value.provider) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provider profile details are required.' });
+});
+export const loginSchema = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) });
+export const requestSchema = z.object({ providerId: z.string().min(1), planId: z.string().min(1), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5).max(300), note: z.string().max(1000).optional() });
+export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'Rejected', 'Active', 'Completed', 'Cancelled']) });
+export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });
+export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });
+export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
+export const stellarPrepareSchema = z.object({ requestId: z.string().min(1), source: z.string().min(10).max(100), amountAsset: z.string().min(1).max(30), paymentId: z.string().min(1).optional() });
+export const stellarSubmitSchema = z.object({ signedXdr: z.string().min(10).max(100000) });
+export const verificationSchema = z.object({
+  status: z.enum(['Pending verification', 'Verified (platform)', 'Rejected', 'Suspended']), note: z.string().min(3).max(1000),
+  documents: z.array(z.object({ name: z.string().min(1).max(200), type: z.string().min(1).max(100), reference: z.string().max(500).optional() })).max(20).default([]),
+});
+export const complaintStatusSchema = z.object({ status: z.enum(['Open', 'Investigating', 'Resolved']) });
+export const subscriptionStatusSchema = z.object({ status: z.enum(['Active', 'Paused', 'Ended']) });
+
+export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new DomainError(result.error.issues.map((issue) => issue.message).join(' '), 400);
+  return result.data;
+}
