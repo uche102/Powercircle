@@ -37,6 +37,12 @@ export const complaintSchema = z.object({ target: z.string().min(2).max(200), ca
 export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
 export const stellarPrepareSchema = z.object({ requestId: z.string().min(1), source: stellarAddress, amountAsset: stellarAmount, paymentId: z.string().min(1).optional() });
 export const stellarSubmitSchema = z.object({ signedXdr: z.string().min(10).max(100000) });
+export const sorobanRecordSchema = z.object({
+  status: z.enum(['Pending', 'Submitted', 'Verification pending', 'Verified', 'Failed', 'Refunded']),
+});
+export const sorobanRetrySchema = z.object({
+  invocationHash: z.string().regex(/^[a-fA-F0-9]{64}$/, 'Enter a valid Soroban invocation hash.').optional(),
+}).optional();
 export const verificationSchema = z.object({
   status: z.enum(['Pending verification', 'Verified (platform)', 'Rejected', 'Suspended']), note: z.string().min(3).max(1000),
   documents: z.array(z.object({ name: z.string().min(1).max(200), type: z.string().min(1).max(100), reference: z.string().max(500).optional() })).max(20).default([]),

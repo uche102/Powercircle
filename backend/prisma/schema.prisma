@@ -235,6 +235,8 @@ model Payment {
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   stellar        StellarTransaction?
+  soroban        SorobanPayment?
+  sorobanInvocations SorobanInvocation[]
 }
 
 model StellarTransaction {
@@ -246,6 +248,40 @@ model StellarTransaction {
   status    String
   ledger    Int?
   createdAt DateTime @default(now())
+}
+
+model SorobanPayment {
+  paymentId      String   @id
+  payment        Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  reference      String   @unique
+  contractId     String
+  paymentTxHash  String?  @unique
+  invocationHash String?
+  status         String
+  ledger         Int?
+  error          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model SorobanInvocation {
+  id             String   @id @default(cuid())
+  paymentId      String
+  payment        Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  reference      String
+  contractId     String
+  invocationHash String   @unique
+  paymentTxHash  String?
+  operator       String
+  signedXdr      String?
+  networkPassphrase String?
+  requestedStatus String?
+  status         String
+  ledger         Int?
+  error          String?
+  createdAt      DateTime @default(now())
+
+  @@index([paymentId, createdAt])
 }
 
 model CustomerReview {

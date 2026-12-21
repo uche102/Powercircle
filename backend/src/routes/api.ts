@@ -9,11 +9,17 @@ import {
   type StellarPaymentOutcome,
 } from '../lib/stellar.js';
 import { requireAuth, requireRole, signSession, type AuthRequest } from '../middleware/auth.js';
-import type { Payment, Store, User } from '../types.js';
+import type { Payment, SorobanPaymentStatus, Store, User } from '../types.js';
+import {
+  prepareSorobanPaymentReference, reconcileSorobanPayment, sorobanConfigStatus,
+  submitSorobanSignedInvocation, type PreparedSorobanPaymentReference, type SorobanOperationOutcome,
+} from '../lib/soroban.js';
+import { assertSorobanTransition, canTransitionSorobanStatus, sorobanReferenceForPayment } from '../lib/soroban-record.js';
+import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
-  stellarPrepareSchema, stellarSubmitSchema, statusSchema, verificationSchema, parse,
+  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarSubmitSchema, statusSchema, verificationSchema, parse,
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
@@ -23,6 +29,12 @@ function stellarPayload(payment: Payment, outcome: StellarPaymentOutcome) {
   return {
     payment, txHash: outcome.txHash, verification: outcome.status, message: outcome.message,
     explorerUrl: outcome.status === 'Verification pending' ? undefined : explorerUrl(outcome.txHash),
+  };
+}
+function sorobanPayload(payment: Payment, outcome: SorobanOperationOutcome) {
+  return {
+    payment, soroban: outcome, invocationHash: outcome.invocationHash, message: outcome.message,
+    explorerUrl: outcome.status === 'Verification pending' ? undefined : explorerUrl(outcome.invocationHash),
   };
 }
 
@@ -56,7 +68,57 @@ export function createApiRouter(store: Store): Router {
     try { return await operation(); } finally { activePaymentOperations.delete(paymentId); }
   }
 
-  router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl } }));
+  async function ownedPayment(user: User, paymentId: string): Promise<Payment> {
+    const payment = (await store.listPayments(user)).find((item) => item.id === paymentId);
+    if (!payment) throw new DomainError('Payment not found.', 404);
+    if (payment.demo) throw new DomainError('Demo payment records cannot be used for Soroban contract operations.', 400);
+    return payment;
+  }
+  async function reloadPayment(user: User, paymentId: string): Promise<Payment> {
+    return (await store.listPayments(user)).find((item) => item.id === paymentId)!;
+  }
+  interface SorobanAttemptMetadata {
+    reference: string; contractId: string; paymentTxHash?: string; invocationHash: string;
+    source: string; signedXdr?: string; networkPassphrase?: string; requestedStatus: SorobanPaymentStatus;
+  }
+  async function savePreparedInvocation(payment: Payment, attempt: SorobanAttemptMetadata): Promise<void> {
+    const existing = await store.findSorobanInvocation(payment.id, attempt.invocationHash);
+    if (existing) return;
+    await store.saveSorobanInvocation({
+      paymentId: payment.id, reference: attempt.reference, contractId: attempt.contractId,
+      invocationHash: attempt.invocationHash, paymentTxHash: attempt.paymentTxHash,
+      operator: attempt.source, signedXdr: attempt.signedXdr, networkPassphrase: attempt.networkPassphrase, requestedStatus: attempt.requestedStatus, status: 'Pending',
+    });
+  }
+  async function applySorobanOutcome(user: User, payment: Payment, attempt: SorobanAttemptMetadata, outcome: SorobanOperationOutcome): Promise<Payment> {
+    if (outcome.invocationHash !== attempt.invocationHash) throw new DomainError('Soroban outcome hash does not match the prepared invocation.', 502);
+    await savePreparedInvocation(payment, attempt);
+    const invocationError = outcome.status === 'Failed' || outcome.status === 'Verification pending' ? outcome.message : '';
+    await store.updateSorobanInvocation(attempt.invocationHash, { status: outcome.status, ledger: outcome.ledger, error: invocationError });
+    const current = payment.soroban;
+    let nextStatus = outcome.status;
+    if (attempt.requestedStatus === 'Pending' && !attempt.paymentTxHash && nextStatus === 'Verification pending') nextStatus = 'Pending';
+    // A failed newer invocation must not rewrite a terminal or conflicting
+    // contract record. Its immutable history and the separate outcome remain.
+    if (current && !canTransitionSorobanStatus(current.status, nextStatus, current.invocationHash === attempt.invocationHash)) return reloadPayment(user, payment.id);
+    await store.updateSorobanPayment(payment.id, {
+      reference: attempt.reference, contractId: attempt.contractId, paymentTxHash: attempt.paymentTxHash,
+      invocationHash: attempt.invocationHash, status: nextStatus, ledger: outcome.ledger, error: invocationError,
+      expectedStatus: current?.status, expectedInvocationHash: current?.invocationHash ?? null,
+    });
+    return reloadPayment(user, payment.id);
+  }
+  async function submitPreparedSorobanAttempt(user: User, payment: Payment, attempt: PreparedSorobanPaymentReference): Promise<{ payment: Payment; outcome: SorobanOperationOutcome }> {
+    await savePreparedInvocation(payment, attempt);
+    const outcome = await submitSorobanSignedInvocation({
+      signedXdr: attempt.signedXdr, invocationHash: attempt.invocationHash, contractId: attempt.contractId,
+      method: attempt.method, source: attempt.source, networkPassphrase: attempt.networkPassphrase,
+      reference: attempt.reference, paymentTxHash: attempt.paymentTxHash,
+    });
+    return { payment: await applySorobanOutcome(user, payment, attempt, outcome), outcome };
+  }
+
+  router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl }, soroban: sorobanConfigStatus() }));
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
   router.get('/marketplace/stats', asyncHandler(async (_req, res) => {
     const providers = await store.listProviders();
@@ -246,6 +308,148 @@ export function createApiRouter(store: Store): Router {
       return res.json(stellarPayload(updated, outcome));
     });
   }));
+  authRouter.get('/payments/:id/soroban/invocations', asyncHandler(async (req, res) => {
+    const user = userOf(req);
+    const payment = (await store.listPayments(user)).find((item) => item.id === req.params.id);
+    if (!payment) throw new DomainError('Payment not found.', 404);
+    const invocations = await store.listSorobanInvocations(payment.id);
+    // signedXdr is a recovery credential, not payment-history data. Keep it
+    // backend-only even when an administrator requests this public history.
+    res.json({ invocations: invocations.map(({ signedXdr: _signedXdr, operator: _operator, ...item }) => item) });
+  }));
+
+  authRouter.post('/payments/:id/soroban/record', requireRole('consumer', 'admin'), asyncHandler(async (req, res) => {
+    const input = parse(sorobanRecordSchema, req.body);
+    const initial = await ownedPayment(userOf(req), req.params.id);
+    return withPaymentLock(initial.id, async () => {
+      const user = userOf(req);
+      const payment = await ownedPayment(user, initial.id);
+      const requested = input.status;
+      if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be submitted again.', 409);
+      if (requested === 'Verified' || requested === 'Refunded') {
+        if (user.role !== 'admin') throw new DomainError('Only the contract administrator can mark a Soroban reference Verified or Refunded.', 403);
+        const horizon = await reconcileStellarPayment(payment);
+        if (requested === 'Verified' && horizon.status !== 'Verified') throw new DomainError('Canonical Horizon evidence must verify the Testnet payment before a Soroban reference can be verified.', 409);
+        if (requested === 'Refunded' && payment.status !== 'Verified' && payment.soroban?.status !== 'Verified') throw new DomainError('Only a verified payment can be refunded.', 409);
+      }
+      if (payment.stellarTxHash) {
+        const duplicate = await store.findPaymentBySorobanPaymentTxHash(payment.stellarTxHash);
+        if (duplicate && duplicate.id !== payment.id) throw new DomainError(`This payment transaction is already attached to payment ${duplicate.id}.`, 409);
+      }
+      const current = payment.soroban;
+      if (current && ['Verified', 'Failed', 'Refunded'].includes(current.status)
+        && (current.status !== requested || current.status !== 'Verified' || requested !== 'Refunded')) {
+        return res.json({ payment, soroban: current, message: `The Soroban reference is already ${current.status}. Reconcile it instead of submitting a conflicting invocation.` });
+      }
+      const attempts = await store.listSorobanInvocations(payment.id);
+      const latest = attempts.at(-1);
+      const retry = latest && (latest.requestedStatus ?? latest.status) === requested ? latest : undefined;
+      if (retry && ['Verified', 'Failed', 'Refunded'].includes(retry.status)) {
+        const publicRecord = current ?? {
+          reference: retry.reference, contractId: retry.contractId, paymentTxHash: retry.paymentTxHash,
+          invocationHash: retry.invocationHash, status: retry.status, ledger: retry.ledger,
+          error: retry.error, createdAt: retry.createdAt, updatedAt: retry.createdAt,
+        };
+        return res.json({ payment, soroban: publicRecord, message: `The ${retry.status} Soroban state is terminal; use reconciliation rather than submitting it again.` });
+      }
+      if (retry?.signedXdr) {
+        const attempt = {
+          reference: retry.reference, contractId: retry.contractId, paymentTxHash: retry.paymentTxHash,
+          invocationHash: retry.invocationHash, source: retry.operator, signedXdr: retry.signedXdr,
+          networkPassphrase: retry.networkPassphrase, requestedStatus: requested,
+        };
+        const outcome = await submitSorobanSignedInvocation({
+          signedXdr: retry.signedXdr, invocationHash: retry.invocationHash, contractId: retry.contractId,
+          method: 'record_payment_reference', source: retry.operator, networkPassphrase: retry.networkPassphrase,
+          reference: retry.reference, paymentTxHash: retry.paymentTxHash,
+        });
+        const updated = await applySorobanOutcome(user, payment, attempt, outcome);
+        return res.status(outcome.status === 'Verification pending' ? 202 : 200).json(sorobanPayload(updated, outcome));
+      }
+      if (retry) {
+        const outcome = await reconcileSorobanPayment(payment);
+        return res.status(202).json({ payment, soroban: outcome, message: 'No backend-signed retry envelope is stored. Reconcile the existing reference; a new invocation was not created.' });
+      }
+      if (current && !canTransitionSorobanStatus(current.status, requested)) {
+        assertSorobanTransition(current.status, requested);
+      }
+      const prepared = await prepareSorobanPaymentReference({ payment, status: requested });
+      const result = await submitPreparedSorobanAttempt(user, payment, { ...prepared, requestedStatus: requested });
+      return res.status(result.outcome.status === 'Verification pending' ? 202 : 200).json(sorobanPayload(result.payment, result.outcome));
+    });
+  }));
+
+  authRouter.post('/payments/:id/soroban/reconcile', requireRole('consumer', 'admin'), asyncHandler(async (req, res) => {
+    const retryInput = parse(sorobanRetrySchema, req.body);
+    const initial = await ownedPayment(userOf(req), req.params.id);
+    return withPaymentLock(initial.id, async () => {
+      const user = userOf(req);
+      const payment = await ownedPayment(user, initial.id);
+      if (!payment.stellarTxHash) throw new DomainError('A backend-recorded Horizon payment hash is required for combined reconciliation.', 409);
+      let reconciliationPayment = payment;
+      if (retryInput?.invocationHash) {
+        const selected = await store.findSorobanInvocation(payment.id, retryInput.invocationHash);
+        if (!selected) throw new DomainError('Soroban invocation not found for this payment.', 404);
+        if (payment.soroban && (selected.reference !== payment.soroban.reference || selected.contractId !== payment.soroban.contractId)) {
+          throw new DomainError('The selected invocation belongs to a different Soroban reference.', 409);
+        }
+        const base = payment.soroban ?? {
+          reference: selected.reference, contractId: selected.contractId, paymentTxHash: selected.paymentTxHash,
+          invocationHash: selected.invocationHash, status: selected.status,
+          createdAt: selected.createdAt, updatedAt: selected.createdAt,
+        };
+        reconciliationPayment = { ...payment, soroban: {
+          ...base, reference: selected.reference, contractId: selected.contractId,
+          invocationHash: selected.invocationHash, paymentTxHash: selected.paymentTxHash ?? base.paymentTxHash,
+        } };
+      }
+      // These are independent evidence boundaries. Neither response is used as
+      // a substitute for the other.
+      const horizon = await reconcileStellarPayment(payment);
+      const soroban = await reconcileSorobanPayment(reconciliationPayment);
+      const current = payment.soroban;
+      const storedInvocation = soroban.invocationHash
+        ? await store.findSorobanInvocation(payment.id, soroban.invocationHash) : undefined;
+      if (storedInvocation) {
+        await store.updateSorobanInvocation(storedInvocation.invocationHash, {
+          status: soroban.invocationStatus ?? soroban.status, ledger: soroban.ledger,
+          error: soroban.invocationStatus === 'Failed' || soroban.status === 'Verification pending' ? soroban.message : '',
+        });
+      }
+      if (current || storedInvocation || soroban.status !== 'Verification pending') {
+        if (!current || canTransitionSorobanStatus(current.status, soroban.status)) {
+          await store.updateSorobanPayment(payment.id, {
+            reference: soroban.reference, contractId: soroban.contractId, paymentTxHash: soroban.paymentTxHash,
+            invocationHash: storedInvocation?.invocationHash, status: soroban.status, ledger: soroban.ledger,
+            error: soroban.status === 'Failed' || soroban.status === 'Verification pending' ? soroban.message : '',
+            expectedStatus: current?.status, expectedInvocationHash: current?.invocationHash ?? null,
+          });
+        }
+      }
+      let updated = await reloadPayment(user, payment.id);
+      const verification = combinePaymentVerification(horizon, soroban, updated.status);
+      if (!['Verified', 'Failed', 'Refunded'].includes(updated.status) && verification.status !== updated.status) {
+        let next = updated;
+        // Pending -> Verified is intentionally not a direct application
+        // transition. Claim the known hash first, then apply canonical evidence.
+        if (verification.status === 'Verified' && next.status === 'Pending') {
+          next = await store.updatePayment(next.id, {
+            status: 'Submitted', stellarTxHash: horizon.txHash, ledger: horizon.ledger,
+            expectedStatus: 'Pending', expectedTxHash: next.stellarTxHash ?? null,
+          });
+        }
+        updated = await store.updatePayment(next.id, {
+          status: verification.status, stellarTxHash: horizon.txHash, ledger: horizon.ledger,
+          expectedStatus: next.status, expectedTxHash: next.stellarTxHash ?? null,
+        });
+      }
+      return res.status(verification.status === 'Verification pending' ? 202 : 200).json({
+        payment: updated, horizon, soroban, verification, message: verification.message,
+        explorerUrl: explorerUrl(payment.stellarTxHash!), sorobanExplorerUrl: soroban.invocationHash ? explorerUrl(soroban.invocationHash) : undefined,
+      });
+    });
+  }));
+
   authRouter.post('/providers/:id/reviews', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(reviewSchema, req.body);
     res.status(201).json({ review: await store.createReview({ consumer: userOf(req), providerId: req.params.id, ...input }) });

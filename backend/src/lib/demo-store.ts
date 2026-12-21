@@ -5,8 +5,13 @@ import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
-  Store, Subscription, User, VerificationRecord, VerificationStatus,
+  Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
+  SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
+import {
+  assertSorobanInvocationTransition, assertSorobanTransition, optionalSorobanHash, sorobanReferenceForPayment,
+  validSorobanHash, validateSorobanReference,
+} from './soroban-record.js';
 
 type StoredUser = AuthUser;
 
@@ -27,6 +32,8 @@ export class DemoStore implements Store {
   private requests = new Map<string, ConnectionRequest>();
   private subscriptions = new Map<string, Subscription>();
   private payments = new Map<string, Payment>();
+  private sorobanRecords = new Map<string, SorobanRecord>();
+  private sorobanInvocations = new Map<string, SorobanInvocation>();
   private reviews: Review[] = clone(DEMO_REVIEWS);
   private complaints: Complaint[] = [];
   private verificationRecords: VerificationRecord[] = [];
@@ -215,11 +222,113 @@ export class DemoStore implements Store {
     let result = [...this.payments.values()];
     if (user.role === 'consumer') result = result.filter((item) => item.consumerId === user.id);
     if (user.role === 'provider') result = result.filter((item) => item.providerId === user.providerId);
-    return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((payment) => ({
+      ...payment, soroban: this.sorobanRecords.get(payment.id) ? clone(this.sorobanRecords.get(payment.id)!) : undefined,
+    })));
   }
   async findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined> {
     const payment = [...this.payments.values()].find((item) => item.stellarTxHash === txHash);
-    return payment ? clone(payment) : undefined;
+    return payment ? this.findPaymentById(payment.id) : undefined;
+  }
+  async findPaymentBySorobanReference(reference: string): Promise<Payment | undefined> {
+    const entry = [...this.sorobanRecords.entries()].find(([, item]) => item.reference === reference);
+    return entry ? this.findPaymentById(entry[0]) : undefined;
+  }
+  async findPaymentBySorobanInvocationHash(invocationHash: string): Promise<Payment | undefined> {
+    const invocation = [...this.sorobanInvocations.values()].find((item) => item.invocationHash === invocationHash);
+    return invocation ? this.findPaymentById(invocation.paymentId) : undefined;
+  }
+  async findPaymentBySorobanPaymentTxHash(paymentTxHash: string): Promise<Payment | undefined> {
+    const payment = [...this.payments.values()].find((item) => this.sorobanRecords.get(item.id)?.paymentTxHash === paymentTxHash
+      || [...this.sorobanInvocations.values()].some((invocation) => invocation.paymentId === item.id && invocation.paymentTxHash === paymentTxHash));
+    return payment ? this.findPaymentById(payment.id) : undefined;
+  }
+  private async findPaymentById(paymentId: string): Promise<Payment | undefined> {
+    const payment = this.payments.get(paymentId);
+    if (!payment) return undefined;
+    return clone({ ...payment, soroban: this.sorobanRecords.get(paymentId) ? clone(this.sorobanRecords.get(paymentId)!) : undefined });
+  }
+  async findSorobanInvocation(paymentId: string, invocationHash: string): Promise<SorobanInvocation | undefined> {
+    const invocation = this.sorobanInvocations.get(invocationHash);
+    return invocation?.paymentId === paymentId ? clone(invocation) : undefined;
+  }
+  async listSorobanInvocations(paymentId: string): Promise<SorobanInvocation[]> {
+    return clone([...this.sorobanInvocations.values()].filter((item) => item.paymentId === paymentId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+  }
+  async saveSorobanInvocation(input: {
+    paymentId: string; reference: string; contractId: string; invocationHash: string;
+    paymentTxHash?: string; operator: string; signedXdr?: string; networkPassphrase?: string; requestedStatus?: SorobanPaymentStatus; status?: SorobanPaymentStatus;
+    ledger?: number; error?: string;
+  }): Promise<SorobanInvocation> {
+    if (!this.payments.has(input.paymentId)) throw new DomainError('Payment not found.', 404);
+    const reference = validateSorobanReference(input.reference);
+    const invocationHash = validSorobanHash(input.invocationHash, 'invocation hash');
+    const paymentTxHash = optionalSorobanHash(input.paymentTxHash, 'payment hash');
+    if (this.sorobanInvocations.has(invocationHash)) throw new DomainError('This Soroban invocation hash is already recorded.', 409);
+    const otherInvocation = [...this.sorobanInvocations.values()].find((item) => item.reference === reference && item.paymentId !== input.paymentId);
+    if (otherInvocation) throw new DomainError(`This Soroban reference is already attached to payment ${otherInvocation.paymentId}.`, 409);
+    const otherReference = [...this.sorobanRecords.entries()].find(([paymentId, item]) => item.reference === reference && paymentId !== input.paymentId);
+    if (otherReference) throw new DomainError(`This Soroban reference is already attached to payment ${otherReference[0]}.`, 409);
+    if (paymentTxHash) {
+      const otherPayment = await this.findPaymentBySorobanPaymentTxHash(paymentTxHash);
+      if (otherPayment && otherPayment.id !== input.paymentId) throw new DomainError(`This payment transaction is already attached to payment ${otherPayment.id}.`, 409);
+    }
+    const invocation: SorobanInvocation = {
+      id: id('soroban-invocation'), paymentId: input.paymentId, reference, contractId: input.contractId,
+      invocationHash, paymentTxHash, operator: input.operator, signedXdr: input.signedXdr,
+      networkPassphrase: input.networkPassphrase, requestedStatus: input.requestedStatus, status: input.status ?? 'Pending', ledger: input.ledger, error: input.error, createdAt: now(),
+    };
+    this.sorobanInvocations.set(invocationHash, invocation);
+    return clone(invocation);
+  }
+  async updateSorobanInvocation(invocationHash: string, input: { status: SorobanPaymentStatus; ledger?: number; error?: string }): Promise<SorobanInvocation> {
+    const invocation = this.sorobanInvocations.get(validSorobanHash(invocationHash, 'invocation hash'));
+    if (!invocation) throw new DomainError('Soroban invocation not found.', 404);
+    assertSorobanInvocationTransition(invocation.status, input.status);
+    invocation.status = input.status; invocation.ledger = input.ledger; invocation.error = input.error;
+    return clone(invocation);
+  }
+  async updateSorobanPayment(paymentId: string, input: {
+    reference: string; contractId: string; paymentTxHash?: string; invocationHash?: string;
+    status: SorobanPaymentStatus; ledger?: number; error?: string;
+    expectedStatus?: SorobanPaymentStatus; expectedInvocationHash?: string | null;
+  }): Promise<SorobanRecord> {
+    if (!this.payments.has(paymentId)) throw new DomainError('Payment not found.', 404);
+    const current = this.sorobanRecords.get(paymentId);
+    if (current && input.expectedStatus !== undefined && current.status !== input.expectedStatus) {
+      throw new DomainError('The Soroban reference changed while it was being processed. Reconcile before retrying.', 409);
+    }
+    if (current && input.expectedInvocationHash !== undefined && current.invocationHash !== (input.expectedInvocationHash ?? undefined)) {
+      throw new DomainError('The latest Soroban invocation changed while it was being processed.', 409);
+    }
+    if (current) {
+      if (current.reference !== input.reference || current.contractId !== input.contractId) throw new DomainError('The Soroban reference or contract is immutable.', 409);
+      if (current.paymentTxHash && input.paymentTxHash && current.paymentTxHash !== input.paymentTxHash) throw new DomainError('The Horizon payment hash attached to a Soroban reference is immutable.', 409);
+      assertSorobanTransition(current.status, input.status, current.invocationHash === input.invocationHash);
+    }
+    const reference = validateSorobanReference(input.reference);
+    const otherReference = [...this.sorobanRecords.entries()].find(([otherPaymentId, item]) => otherPaymentId !== paymentId && item.reference === reference);
+    if (otherReference) throw new DomainError(`This Soroban reference is already attached to payment ${otherReference[0]}.`, 409);
+    const paymentTxHash = optionalSorobanHash(input.paymentTxHash, 'payment hash');
+    if (paymentTxHash) {
+      const otherPayment = await this.findPaymentBySorobanPaymentTxHash(paymentTxHash);
+      if (otherPayment && otherPayment.id !== paymentId) throw new DomainError(`This payment transaction is already attached to payment ${otherPayment.id}.`, 409);
+    }
+    const invocationHash = optionalSorobanHash(input.invocationHash, 'invocation hash');
+    if (invocationHash) {
+      const invocation = this.sorobanInvocations.get(invocationHash);
+      if (!invocation || invocation.paymentId !== paymentId) throw new DomainError('The latest Soroban invocation does not belong to this payment.', 409);
+      const otherInvocation = [...this.sorobanInvocations.values()].find((item) => item.invocationHash === invocationHash && item.paymentId !== paymentId);
+      if (otherInvocation) throw new DomainError('This Soroban invocation is already attached to another payment.', 409);
+    }
+    const record: SorobanRecord = {
+      reference, contractId: input.contractId, paymentTxHash: paymentTxHash ?? current?.paymentTxHash,
+      invocationHash: invocationHash ?? current?.invocationHash, status: input.status,
+      ledger: input.ledger ?? current?.ledger, error: input.error ?? current?.error,
+      createdAt: current?.createdAt ?? now(), updatedAt: now(),
+    };
+    this.sorobanRecords.set(paymentId, record);
+    return clone(record);
   }
   private async payableRequest(consumer: User, requestId: string) {
     const request = this.requests.get(requestId);
@@ -287,7 +396,7 @@ export class DemoStore implements Store {
     payment.status = input.status;
     payment.updatedAt = now();
     await this.addAudit(undefined, 'payment.status_changed', `${payment.id} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
-    return clone(payment);
+    return (await this.findPaymentById(paymentId))!;
   }
   async listReviews(providerId: string): Promise<Review[]> { return clone(this.reviews.filter((review) => review.providerId === providerId)); }
   async createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review> {

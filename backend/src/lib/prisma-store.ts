@@ -5,8 +5,11 @@ import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
-  VerificationStatus,
+  VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
+import {
+  assertSorobanInvocationTransition, assertSorobanTransition, optionalSorobanHash, validSorobanHash, validateSorobanReference,
+} from './soroban-record.js';
 
 /* The generated Prisma client is intentionally loaded only when DATABASE_URL is set.
  * This keeps the local demo usable without a database engine download. */
@@ -25,7 +28,7 @@ const iso = (value: Date | string) => value instanceof Date ? value.toISOString(
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
 const providerInclude = { user: true, serviceAreas: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
-const paymentInclude = { consumer: { include: { user: true } }, provider: true, request: { include: { plan: true } }, plan: true, stellar: true } as const;
+const paymentInclude = { consumer: { include: { user: true } }, provider: true, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
 
 function userFromRecord(record: any): User {
   return {
@@ -67,6 +70,25 @@ function requestFromRecord(record: any): ConnectionRequest {
     note: record.note ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
   };
 }
+function sorobanFromRecord(record: any): SorobanRecord | undefined {
+  if (!record) return undefined;
+  return {
+    reference: record.reference, contractId: record.contractId,
+    paymentTxHash: record.paymentTxHash ?? undefined, invocationHash: record.invocationHash ?? undefined,
+    status: record.status as SorobanPaymentStatus, ledger: record.ledger ?? undefined,
+    error: record.error ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
+  };
+}
+function sorobanInvocationFromRecord(record: any): SorobanInvocation {
+  return {
+    id: record.id, paymentId: record.paymentId, reference: record.reference, contractId: record.contractId,
+    invocationHash: record.invocationHash, paymentTxHash: record.paymentTxHash ?? undefined,
+    operator: record.operator, signedXdr: record.signedXdr ?? undefined, networkPassphrase: record.networkPassphrase ?? undefined,
+    requestedStatus: record.requestedStatus as SorobanPaymentStatus | undefined,
+    status: record.status as SorobanPaymentStatus,
+    ledger: record.ledger ?? undefined, error: record.error ?? undefined, createdAt: iso(record.createdAt),
+  };
+}
 function paymentFromRecord(record: any): Payment {
   return {
     id: record.id, requestId: record.requestId,
@@ -77,7 +99,8 @@ function paymentFromRecord(record: any): Payment {
     status: paymentFromDb[record.status as keyof typeof paymentFromDb], network: record.network, demo: record.demo,
     stellarTxHash: record.stellar?.txHash, stellarPreparedHash: record.stellarPreparedHash ?? undefined, stellarAccount: record.stellarSource ?? undefined,
     stellarSource: record.stellarSource ?? undefined, stellarDestination: record.stellarDestination ?? undefined,
-    stellarMemo: record.stellarMemo ?? undefined, ledger: record.stellar?.ledger ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
+    stellarMemo: record.stellarMemo ?? undefined, soroban: sorobanFromRecord(record.soroban),
+    ledger: record.stellar?.ledger ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
   };
 }
 
@@ -251,6 +274,113 @@ export class PrismaStore implements Store {
   async findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined> {
     const record = await this.db.payment.findFirst({ where: { stellar: { txHash } }, include: paymentInclude });
     return record ? paymentFromRecord(record) : undefined;
+  }
+  async findPaymentBySorobanReference(reference: string): Promise<Payment | undefined> {
+    const record = await this.db.payment.findFirst({ where: { soroban: { reference } }, include: paymentInclude });
+    return record ? paymentFromRecord(record) : undefined;
+  }
+  async findPaymentBySorobanInvocationHash(invocationHash: string): Promise<Payment | undefined> {
+    const invocation = await this.db.sorobanInvocation.findUnique({ where: { invocationHash } });
+    if (!invocation) return undefined;
+    const record = await this.db.payment.findUnique({ where: { id: invocation.paymentId }, include: paymentInclude });
+    return record ? paymentFromRecord(record) : undefined;
+  }
+  async findPaymentBySorobanPaymentTxHash(paymentTxHash: string): Promise<Payment | undefined> {
+    const record = await this.db.payment.findFirst({
+      where: { OR: [{ soroban: { paymentTxHash } }, { sorobanInvocations: { some: { paymentTxHash } } }] }, include: paymentInclude,
+    });
+    return record ? paymentFromRecord(record) : undefined;
+  }
+  async findSorobanInvocation(paymentId: string, invocationHash: string): Promise<SorobanInvocation | undefined> {
+    const record = await this.db.sorobanInvocation.findFirst({ where: { paymentId, invocationHash } });
+    return record ? sorobanInvocationFromRecord(record) : undefined;
+  }
+  async listSorobanInvocations(paymentId: string): Promise<SorobanInvocation[]> {
+    const records = await this.db.sorobanInvocation.findMany({ where: { paymentId }, orderBy: { createdAt: 'asc' } });
+    return records.map(sorobanInvocationFromRecord);
+  }
+  async saveSorobanInvocation(input: {
+    paymentId: string; reference: string; contractId: string; invocationHash: string;
+    paymentTxHash?: string; operator: string; signedXdr?: string; networkPassphrase?: string; requestedStatus?: SorobanPaymentStatus; status?: SorobanPaymentStatus;
+    ledger?: number; error?: string;
+  }): Promise<SorobanInvocation> {
+    const reference = validateSorobanReference(input.reference);
+    const invocationHash = validSorobanHash(input.invocationHash, 'invocation hash');
+    const paymentTxHash = optionalSorobanHash(input.paymentTxHash, 'payment hash');
+    const existing = await this.db.sorobanInvocation.findUnique({ where: { invocationHash } });
+    if (existing) throw new DomainError('This Soroban invocation hash is already recorded.', 409);
+    const otherReference = await this.db.sorobanPayment.findFirst({ where: { reference, paymentId: { not: input.paymentId } } });
+    if (otherReference) throw new DomainError(`This Soroban reference is already attached to payment ${otherReference.paymentId}.`, 409);
+    const otherInvocation = await this.db.sorobanInvocation.findFirst({ where: { reference, paymentId: { not: input.paymentId } } });
+    if (otherInvocation) throw new DomainError(`This Soroban reference is already attached to payment ${otherInvocation.paymentId}.`, 409);
+    if (paymentTxHash) {
+      const otherPayment = await this.findPaymentBySorobanPaymentTxHash(paymentTxHash);
+      if (otherPayment && otherPayment.id !== input.paymentId) throw new DomainError(`This payment transaction is already attached to payment ${otherPayment.id}.`, 409);
+    }
+    try {
+      const record = await this.db.sorobanInvocation.create({ data: {
+        paymentId: input.paymentId, reference, contractId: input.contractId, invocationHash,
+        paymentTxHash: paymentTxHash ?? null, operator: input.operator, signedXdr: input.signedXdr ?? null,
+        networkPassphrase: input.networkPassphrase ?? null, requestedStatus: input.requestedStatus ?? null, status: input.status ?? 'Pending', ledger: input.ledger ?? null, error: input.error ?? null,
+      } });
+      return sorobanInvocationFromRecord(record);
+    } catch (error: any) {
+      if (error?.code === 'P2002') throw new DomainError('This Soroban invocation or payment hash is already recorded.', 409);
+      throw error;
+    }
+  }
+  async updateSorobanInvocation(invocationHash: string, input: { status: SorobanPaymentStatus; ledger?: number; error?: string }): Promise<SorobanInvocation> {
+    const hash = validSorobanHash(invocationHash, 'invocation hash');
+    const current = await this.db.sorobanInvocation.findUnique({ where: { invocationHash: hash } });
+    if (!current) throw new DomainError('Soroban invocation not found.', 404);
+    assertSorobanInvocationTransition(current.status as SorobanPaymentStatus, input.status);
+    const record = await this.db.sorobanInvocation.update({ where: { invocationHash: hash }, data: {
+      status: input.status, ledger: input.ledger ?? null, error: input.error ?? null,
+    } });
+    return sorobanInvocationFromRecord(record);
+  }
+  async updateSorobanPayment(paymentId: string, input: {
+    reference: string; contractId: string; paymentTxHash?: string; invocationHash?: string;
+    status: SorobanPaymentStatus; ledger?: number; error?: string;
+    expectedStatus?: SorobanPaymentStatus; expectedInvocationHash?: string | null;
+  }): Promise<SorobanRecord> {
+    const reference = validateSorobanReference(input.reference);
+    const paymentTxHash = optionalSorobanHash(input.paymentTxHash, 'payment hash');
+    const invocationHash = optionalSorobanHash(input.invocationHash, 'invocation hash');
+    const current = await this.db.sorobanPayment.findUnique({ where: { paymentId } });
+    if (current) {
+      if (input.expectedStatus !== undefined && current.status !== input.expectedStatus) throw new DomainError('The Soroban reference changed while it was being processed. Reconcile before retrying.', 409);
+      if (input.expectedInvocationHash !== undefined && current.invocationHash !== (input.expectedInvocationHash ?? null)) throw new DomainError('The latest Soroban invocation changed while it was being processed.', 409);
+      if (current.reference !== reference || current.contractId !== input.contractId) throw new DomainError('The Soroban reference or contract is immutable.', 409);
+      if (current.paymentTxHash && paymentTxHash && current.paymentTxHash !== paymentTxHash) throw new DomainError('The Horizon payment hash attached to a Soroban reference is immutable.', 409);
+      assertSorobanTransition(current.status as SorobanPaymentStatus, input.status, current.invocationHash === invocationHash);
+    }
+    if (invocationHash) {
+      const invocation = await this.db.sorobanInvocation.findUnique({ where: { invocationHash } });
+      if (!invocation || invocation.paymentId !== paymentId) throw new DomainError('The latest Soroban invocation does not belong to this payment.', 409);
+    }
+    if (paymentTxHash) {
+      const otherPayment = await this.findPaymentBySorobanPaymentTxHash(paymentTxHash);
+      if (otherPayment && otherPayment.id !== paymentId) throw new DomainError(`This payment transaction is already attached to payment ${otherPayment.id}.`, 409);
+    }
+    try {
+      const record = await this.db.sorobanPayment.upsert({
+        where: { paymentId },
+        update: {
+          reference, contractId: input.contractId, paymentTxHash: paymentTxHash ?? current?.paymentTxHash ?? null,
+          invocationHash: invocationHash ?? current?.invocationHash ?? null, status: input.status,
+          ledger: input.ledger ?? current?.ledger ?? null, error: input.error ?? current?.error ?? null,
+        },
+        create: {
+          paymentId, reference, contractId: input.contractId, paymentTxHash: paymentTxHash ?? null,
+          invocationHash: invocationHash ?? null, status: input.status, ledger: input.ledger ?? null, error: input.error ?? null,
+        },
+      });
+      return sorobanFromRecord(record)!;
+    } catch (error: any) {
+      if (error?.code === 'P2002') throw new DomainError('This Soroban reference or payment hash is already attached to another payment.', 409);
+      throw error;
+    }
   }
   private async payableRequest(consumer: User, requestId: string) {
     if (consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment records.', 403);

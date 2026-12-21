@@ -118,7 +118,7 @@ The API endpoint `POST /api/payments/:id/stellar/reconcile` is consumer-only and
 
 `contracts/powercircle-payments` contains Rust source for recording purchase requests, selected plan references, authorized lifecycle transitions, immutable payment references, transaction hashes and events. It is an audit layer, not a token-transfer or delivery contract. See its README for compatible Rust/Stellar CLI versions, native tests, WASM build and manual Testnet deployment commands.
 
-The contract source includes tests for authorization, lifecycle and payment transitions, replay and idempotency. **Contract compilation and deployment are not claimed until actually run with a compatible toolchain.** No real Testnet transaction or independent real-transaction verification is claimed by the repository's offline tests.
+The contract source includes tests for authorization, lifecycle and payment transitions, replay and idempotency. The backend also includes an optional Soroban RPC adapter with exact-envelope retry persistence, authorization checks, canonical response/event reconciliation, and sanitized invocation history. The contract requires an existing purchase request and a consumer-or-admin operator; register that request with the appropriate signature before recording a payment reference. Horizon payment verification and Soroban contract verification remain separate; both are required for the UI's dual-verified count. **Contract compilation and deployment are not claimed until actually run with a compatible toolchain.** No real Testnet transaction or independent real-transaction verification is claimed by the repository's offline tests.
 
 ## Verification and regulation
 
@@ -134,7 +134,7 @@ npm test
 npm run build
 ```
 
-Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
+Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification, plus mocked-RPC Soroban assembly/authorization/event reconciliation and API retry/privacy boundaries. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
 
 ## Main remaining production work
 

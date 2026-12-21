@@ -3,10 +3,18 @@ import { Navigate } from 'react-router-dom';
 import { DashboardShell } from '../components/DashboardShell';
 import { EmptyState, ErrorState, Loading, PageHeader, StatCard, StatusBadge } from '../components/ui';
 import { useAuth } from '../lib/auth';
-import { api, formatDate, formatNGN } from '../lib/api';
-import type { Payment, PaymentStatus } from '../lib/types';
+import { api, formatDate, formatNGN, json } from '../lib/api';
+import type { Payment, PaymentStatus, SorobanInvocationView } from '../lib/types';
 
-interface ReconcileResult { payment: Payment; message?: string; }
+interface ReconcileResult {
+  payment: Payment;
+  message?: string;
+  verification?: { dualVerified: boolean; manualReview: boolean };
+}
+interface SorobanResult { payment: Payment; message?: string; }
+interface HistoryResult { invocations: SorobanInvocationView[]; }
+
+const stellarExplorer = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
 
 export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }) {
   const { user } = useAuth();
@@ -15,52 +23,89 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [checking, setChecking] = useState<string | null>(null);
+  const [sorobanConfigured, setSorobanConfigured] = useState(false);
+  const [histories, setHistories] = useState<Record<string, SorobanInvocationView[]>>({});
+  const [historyOpen, setHistoryOpen] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
-    try { const result = await api<{ payments: Payment[] }>('/payments'); setPayments(result.payments); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Payments could not be loaded.'); }
+    try {
+      const result = await api<{ payments: Payment[] }>('/payments');
+      setPayments(result.payments);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Payments could not be loaded.'); }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { if (user?.role === role) load(); }, [user, role, load]);
+  useEffect(() => {
+    api<{ soroban?: { configured: boolean; writeConfigured: boolean } }>('/health')
+      .then((result) => setSorobanConfigured(Boolean(result.soroban?.writeConfigured)))
+      .catch(() => setSorobanConfigured(false));
+  }, []);
 
-  const reconcile = async (payment: Payment) => {
+  const updatePayment = (updated: Payment) => setPayments((current) => current.map((item) => item.id === updated.id ? updated : item));
+  const reconcile = async (payment: Payment, combined = false) => {
     if (!payment.stellarTxHash) return;
     setChecking(payment.id); setError(''); setNotice('');
     try {
-      const result = await api<ReconcileResult>(`/payments/${payment.id}/stellar/reconcile`, { method: 'POST' });
-      setPayments((current) => current.map((item) => item.id === payment.id ? result.payment : item));
-      setNotice(result.message || `Transaction ${result.payment.status}.`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Horizon reconciliation failed.'); }
+      const result = await api<ReconcileResult>(`/payments/${payment.id}/${combined ? 'soroban' : 'stellar'}/reconcile`, { method: 'POST' });
+      updatePayment(result.payment);
+      setNotice(result.message || (combined && result.verification?.manualReview ? 'Manual review is required. Chain evidence was not merged into one verification.' : `Transaction ${result.payment.status}.`));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : `${combined ? 'Horizon and Soroban' : 'Horizon'} reconciliation failed.`); }
     finally { setChecking(null); }
+  };
+  const recordSoroban = async (payment: Payment) => {
+    setChecking(payment.id); setError(''); setNotice('');
+    try {
+      const result = await api<SorobanResult>(`/payments/${payment.id}/soroban/record`, json({ status: 'Submitted' }));
+      updatePayment(result.payment);
+      setNotice(result.message || 'The Soroban reference was submitted. Horizon verification remains separate.');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Soroban reference submission failed.'); }
+    finally { setChecking(null); }
+  };
+  const toggleHistory = async (payment: Payment) => {
+    if (historyOpen === payment.id) { setHistoryOpen(null); return; }
+    setHistoryOpen(payment.id);
+    if (histories[payment.id]) return;
+    setHistoryLoading(payment.id); setError('');
+    try {
+      const result = await api<HistoryResult>(`/payments/${payment.id}/soroban/invocations`);
+      setHistories((current) => ({ ...current, [payment.id]: result.invocations }));
+    } catch (reason) { setHistoryOpen(null); setError(reason instanceof Error ? reason.message : 'Soroban invocation history could not be loaded.'); }
+    finally { setHistoryLoading(null); }
   };
 
   if (!user) return <Navigate to="/signin" replace />;
   if (user.role !== role) return <Navigate to={user.role === 'admin' ? '/admin' : user.role === 'provider' ? '/provider' : '/dashboard'} replace />;
   const unresolved = (status: PaymentStatus) => ['Pending', 'Submitted', 'Verification pending', 'Failed'].includes(status);
+  const dualVerified = payments.filter((payment) => payment.status === 'Verified' && payment.soroban?.status === 'Verified').length;
   return <DashboardShell>
-    <PageHeader eyebrow={role === 'consumer' ? 'Payments & transaction history' : 'Provider transactions'} title={role === 'consumer' ? 'Payment records' : 'Customer transactions'} description="Demo records and Stellar Testnet transactions are deliberately separated. A verified transaction is not proof of electricity delivery." />
+    <PageHeader eyebrow={role === 'consumer' ? 'Payments & transaction history' : 'Provider transactions'} title={role === 'consumer' ? 'Payment records' : 'Customer transactions'} description="Demo records, Horizon transactions, and Soroban contract references are deliberately separated. A verified transaction is not proof of electricity delivery or naira settlement." />
     {notice && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800" role="status">{notice}</p>}
     {loading ? <Loading label="Loading payment records…" /> : error && !payments.length ? <ErrorState message={error} retry={load} /> : <>
       {error && <p className="mb-4 rounded-xl bg-red-50 p-3 text-xs text-red-700" role="alert">{error}</p>}
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
-        <StatCard label="Verified Testnet" value={payments.filter((payment) => payment.status === 'Verified').length} detail="Blockchain-verified" />
+        <StatCard label="Verified on Horizon" value={payments.filter((payment) => payment.status === 'Verified').length} detail={`${dualVerified} also have verified Soroban records`} />
         <StatCard label="Demo records" value={payments.filter((payment) => payment.demo).length} detail="No blockchain payment" />
         <StatCard label="Pending / uncertain / failed" value={payments.filter((payment) => unresolved(payment.status)).length} detail="Not proof of delivery" />
       </div>
-      {payments.length ? <div className="card overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-400"><tr><th className="px-5 py-4">Reference</th><th className="px-5 py-4">Plan / request</th><th className="px-5 py-4">Amount</th><th className="px-5 py-4">Network / asset</th><th className="px-5 py-4">Status</th><th className="px-5 py-4">Date</th>{role === 'consumer' && <th className="px-5 py-4">Horizon</th>}</tr></thead><tbody className="divide-y divide-slate-100">{payments.map((payment) => {
+      {payments.length ? <div className="card overflow-x-auto"><table className="w-full min-w-[1150px] text-left text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-400"><tr><th className="px-5 py-4">Reference</th><th className="px-5 py-4">Plan / request</th><th className="px-5 py-4">Amount</th><th className="px-5 py-4">Network / asset</th><th className="px-5 py-4">Payment status</th><th className="px-5 py-4">Soroban reference / history</th><th className="px-5 py-4">Date</th>{role === 'consumer' && <th className="px-5 py-4">Chain checks</th>}</tr></thead><tbody className="divide-y divide-slate-100">{payments.map((payment) => {
         const canCheck = role === 'consumer' && Boolean(payment.stellarTxHash) && payment.status !== 'Refunded';
-        return <tr key={payment.id}>
-          <td className="px-5 py-4"><p className="font-mono text-xs font-bold text-forest-800">{payment.id}</p>{payment.stellarTxHash && (payment.status === 'Verified' || payment.status === 'Failed' ? <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={`https://stellar.expert/explorer/testnet/tx/${payment.stellarTxHash}`} target="_blank" rel="noreferrer">{payment.stellarTxHash} ↗</a> : <p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-400" title={payment.stellarTxHash}>{payment.stellarTxHash}</p>)}</td>
+        const canRecordSoroban = role === 'consumer' && sorobanConfigured && !payment.demo && Boolean(payment.stellarTxHash) && !payment.soroban;
+        const canCheckBoth = canCheck && Boolean(payment.soroban);
+        const history = histories[payment.id];
+        return <tr key={payment.id} className="align-top">
+          <td className="px-5 py-4"><p className="font-mono text-xs font-bold text-forest-800">{payment.id}</p>{payment.stellarTxHash && (payment.status === 'Verified' || payment.status === 'Failed' ? <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={stellarExplorer(payment.stellarTxHash)} target="_blank" rel="noreferrer">Horizon {payment.stellarTxHash.slice(0, 12)}… ↗</a> : <p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-400" title={payment.stellarTxHash}>Horizon {payment.stellarTxHash.slice(0, 12)}…</p>)}</td>
           <td className="px-5 py-4"><p className="text-xs font-semibold text-slate-700">{payment.planName}</p><p className="mt-1 font-mono text-[10px] text-slate-400">{payment.requestId}</p></td>
-          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : payment.amountAsset}</p><p className="mt-1 text-xs text-slate-400">{payment.demo ? `${payment.amountAsset} · reference only` : `${formatNGN(payment.amountNGN)} plan reference`}</p></td>
-          <td className="px-5 py-4 text-xs capitalize text-slate-600">{payment.network}<br />{payment.asset}</td>
+          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : `${payment.amountAsset} XLM`}</p><p className="mt-1 text-xs text-slate-400">{payment.demo ? `${formatNGN(payment.amountNGN)} · demo only` : `${formatNGN(payment.amountNGN)} plan reference · simulated Testnet value`}</p></td>
+          <td className="px-5 py-4 text-xs text-slate-600">{payment.demo ? 'Demo only' : 'Stellar Testnet · simulated value'}<br />{payment.asset}</td>
           <td className="px-5 py-4"><StatusBadge status={payment.status} />{payment.demo && <p className="mt-1 text-[10px] text-amber-600">Not verified on-chain</p>}{payment.status === 'Verification pending' && <p className="mt-1 text-[10px] text-amber-600">Outcome unknown; not verified</p>}</td>
+          <td className="px-5 py-4">{payment.soroban ? <><StatusBadge status={payment.soroban.status} /><p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-500" title={payment.soroban.reference}>{payment.soroban.reference}</p>{payment.soroban.invocationHash && <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={stellarExplorer(payment.soroban.invocationHash)} target="_blank" rel="noreferrer">Soroban invocation {payment.soroban.invocationHash.slice(0, 10)}… ↗</a>}<button className="mt-2 text-[11px] font-bold text-forest-700 hover:underline" onClick={() => toggleHistory(payment)}>{historyOpen === payment.id ? 'Hide invocation history' : 'View invocation history'}</button>{historyOpen === payment.id && <div className="mt-2 max-w-64 rounded-lg bg-slate-50 p-2 text-[10px] leading-4 text-slate-600">{historyLoading === payment.id ? 'Loading…' : history?.length ? history.map((invocation) => <div key={invocation.id} className="mb-2 border-b border-slate-200 pb-2 last:border-0"><p className="font-bold">{invocation.status}{invocation.requestedStatus ? ` · requested ${invocation.requestedStatus}` : ''}</p><p className="break-all font-mono">{invocation.invocationHash}</p><p>{formatDate(invocation.createdAt)}{invocation.ledger ? ` · ledger ${invocation.ledger}` : ''}</p>{invocation.error && <p className="text-red-600">{invocation.error}</p>}</div>) : <p>No Soroban invocations recorded.</p>}</div>}</> : <span className="text-xs text-slate-400">Not recorded</span>}</td>
           <td className="px-5 py-4 text-xs text-slate-500">{formatDate(payment.updatedAt || payment.createdAt)}</td>
-          {role === 'consumer' && <td className="px-5 py-4">{canCheck ? <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment)}>{checking === payment.id ? 'Checking…' : 'Check Horizon'}</button> : <span className="text-xs text-slate-400">—</span>}</td>}
+          {role === 'consumer' && <td className="px-5 py-4"><div className="flex max-w-44 flex-col gap-2">{canCheck && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment)}>{checking === payment.id ? 'Checking…' : 'Check Horizon'}</button>}{canCheckBoth && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment, true)}>{checking === payment.id ? 'Checking…' : 'Check Horizon + Soroban'}</button>}{canRecordSoroban && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => recordSoroban(payment)}>{checking === payment.id ? 'Submitting…' : 'Record Soroban reference'}</button>}{!canCheck && !canRecordSoroban && <span className="text-xs text-slate-400">—</span>}</div></td>}
         </tr>;
       })}</tbody></table></div> : <EmptyState title="No payment records yet"><p>Payment options appear on accepted or active connection requests.</p></EmptyState>}
-      <div className="mt-5 rounded-xl bg-amber-50 p-4 text-xs leading-5 text-amber-900"><strong>Important:</strong> Demo records are not payments. Stellar verification confirms a chain transaction only; it does not confirm naira settlement, provider receipt outside the chain, or electricity delivery. “Verification pending” means the outcome is unknown, not failed.</div>
+      <div className="mt-5 rounded-xl bg-amber-50 p-4 text-xs leading-5 text-amber-900"><strong>Important:</strong> Demo records are not payments. Stellar Testnet values are simulated and have no naira settlement value. Horizon verification confirms a chain transaction only; Soroban verification confirms only its contract record. Neither confirms provider receipt outside the chain or electricity delivery. “Verification pending” means the outcome is unknown, not failed.</div>
     </>}
   </DashboardShell>;
 }
