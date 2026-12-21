@@ -99,6 +99,14 @@ export async function signVarialTransaction(
   if (signed.signerAddress !== options.address) {
     throw new Error('VARIAL signed with a different wallet than the prepared source. The envelope was not submitted.');
   }
+  // The extension can switch accounts while its signing prompt is open. Do not
+  // return an envelope for submission if the wallet session changed meanwhile.
+  const afterSigning = await sdk.getAddress();
+  if (afterSigning.error) throw sdkError('Could not verify the VARIAL account after signing', afterSigning.error);
+  if (afterSigning.address !== options.address) {
+    throw new Error('VARIAL account changed while signing. The envelope was not submitted; prepare and sign again.');
+  }
+  await requireTestnetNetwork(sdk);
 
   // Normalize the SDK's signedTxXdr field to the backend's signedXdr request field.
   return { signedXdr: signed.signedTxXdr };
