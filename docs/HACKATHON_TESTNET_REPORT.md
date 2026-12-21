@@ -2,7 +2,7 @@
 
 **Execution date:** 2026-12-21 (UTC)  
 **Scope:** Stellar Testnet demonstration only. Testnet XLM has no naira denomination or real monetary value.  
-**Status:** **Backend Soroban adapter implemented with offline mocked tests; contract compilation and live Testnet execution remain blocked.** No deployment, wallet activity, transaction hash, or successful contract test is claimed.
+**Status:** **Backend Soroban adapter implemented with offline mocked tests; contract compilation and live Testnet execution remain blocked.** No deployment, wallet activity, transaction hash, or successful contract test is claimed. The current frontend uses `@stellar/varial-sdk`; no live VARIAL Testnet wallet session or payment has been verified.
 
 ## 1. Existing contract inspected
 
@@ -24,7 +24,7 @@ The backend and frontend contain the Stellar payment preparation/review/signing/
 | GitHub Actions | `.github/workflows/soroban-contract.yml` was added for native tests and `stellar contract build`. The dispatched run `50890814590` failed before any job step because GitHub reported that the account is locked due to a billing issue. The workflow is now manual-only; it performs no deployment or wallet operation. |
 | Offline application checks | `npm test` passed 45/45 tests in 6 files, and backend/frontend typechecks and production builds passed. The Soroban tests use the real SDK transaction/XDR code with RPC mocked; they do not prove live Horizon, Soroban RPC, contract, or Testnet behavior. Prisma schema validation could not download its engine because the sandbox network connection was blocked. |
 | Testnet connectivity | Requests to Horizon Testnet, Soroban Testnet RPC, and Friendbot failed with TLS connection errors in this sandbox. |
-| Freighter/browser | No Freighter executable, browser wallet session, or browser automation runtime is available. No wallet was connected or funded. |
+| Legacy Freighter/browser (historical check) | The earlier report found no Freighter executable, browser wallet session, or browser automation runtime. No wallet was connected or funded; VARIAL was not tested in that run. |
 
 The npm-installed toolchain and temporary probe files are outside the repository and are not project dependencies.
 
@@ -45,7 +45,7 @@ The following fields are intentionally **not available**, rather than filled wit
 
 ## 4. Manual procedure to complete the demonstration
 
-Perform these steps in an environment with Rust, crates.io access, Stellar CLI, Testnet RPC/Horizon access, and a Freighter-enabled browser. Do not put secret keys in this repository, shell history, frontend code, or documentation.
+Perform these steps in an environment with Rust, crates.io access, Stellar CLI, Testnet RPC/Horizon access, and a VARIAL-enabled browser. Do not put secret keys in this repository, shell history, frontend code, or documentation.
 
 1. **Build and test the unchanged contract.** Use Rust 1.95.0 or a newer compatible release, install `wasm32v1-none`, and install Stellar CLI 30.1.0 or a compatible later CLI:
 
@@ -58,13 +58,13 @@ Perform these steps in an environment with Rust, crates.io access, Stellar CLI, 
 
    Save the actual test output and the SHA-256 of `target/wasm32v1-none/release/powercircle_payments.wasm`. The manually dispatched workflow `.github/workflows/soroban-contract.yml` can perform the same build/test steps after the repository Actions billing lock is resolved.
 
-2. **Prepare Testnet identities and funds.** Create separate administrator, consumer, and provider Testnet identities using the CLI secure keystore or Freighter. Fund them with Friendbot or another legitimate Testnet faucet. Record public addresses only in the deployment record; keep secrets in the secure keystore/browser wallet.
+2. **Prepare Testnet identities and funds.** Create separate administrator, consumer, and provider Testnet identities using the CLI secure keystore or VARIAL. Fund them with Friendbot or another legitimate Testnet faucet. Record public addresses only in the deployment record; keep secrets in the secure keystore/browser wallet.
 
 3. **Deploy only to Testnet.** From the contract directory, deploy the built WASM with the administrator identity and the constructor's administrator public key. Save the actual contract ID, deployment transaction hash, WASM hash, RPC endpoint, and timestamp from the command output. Independently read the contract back through Soroban RPC or a block explorer before invoking it.
 
 4. **Review and test the Phase 3 integration against the deployed contract.** The backend adapter now exists; configure its deployed contract ID, RPC URL, and authorized backend identity in the deployment secret environment. Bind each purchase request to its contract reference, respect `require_auth`, enforce unique transaction hashes, and reconcile contract events with backend payment records. Run the offline authorization/duplicate/pending/failed/event tests, then perform a separately authorized Testnet invocation and independent read-back. Do not treat a contract event or an on-chain payment as proof of electricity delivery.
 
-5. **Run the consumer journey in Freighter.** Log in as the consumer, discover a provider, select a plan, and request service. Have the provider accept the request and configure a valid Testnet public destination. In the payment panel, choose a small explicitly labelled demonstration amount such as `0.001 XLM` (confirm sufficient Testnet funds for the network fee), review the source, destination, native XLM asset, amount, memo, plan, and Testnet passphrase, then sign with Freighter.
+5. **Run the consumer journey in VARIAL.** Log in as the consumer, discover a provider, select a plan, and request service. Have the provider accept the request and configure a valid Testnet public destination. In the payment panel, choose a small explicitly labelled demonstration amount such as `0.001 XLM` (confirm sufficient Testnet funds for the network fee), review the source, destination, native XLM asset, amount, memo, plan, and Testnet passphrase, then sign with VARIAL.
 
 6. **Verify before displaying success.** Submit through the backend and independently fetch the canonical Horizon transaction and its payment operation. Update the dashboard only when the backend records `Verified`. Keep `Submitted` and `Verification pending` distinct from `Verified` and `Failed`; retry only the same signed envelope/hash and reconcile uncertain outcomes rather than creating duplicates.
 
@@ -75,7 +75,7 @@ Perform these steps in an environment with Rust, crates.io access, Stellar CLI, 
 - Resolve the GitHub Actions billing lock or run the workflow on another authorized CI environment.
 - Obtain the `wasm32v1-none` standard-library component and crates.io dependencies.
 - Install Stellar CLI 30.1.0+ and verify its version and Testnet RPC configuration.
-- Provide funded Testnet administrator, consumer, and provider identities and a Freighter-enabled browser.
+- Provide funded Testnet administrator, consumer, and provider identities and a VARIAL-enabled browser.
 - Configure and test the backend Soroban adapter against a real deployed contract; the offline adapter tests passed, but no live Soroban integration was completed in this run.
 - Configure PostgreSQL and the backend deployment environment if the demonstration uses persistent storage.
 - Record real hashes and evidence only after the corresponding commands succeed.

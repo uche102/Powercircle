@@ -234,7 +234,7 @@ export function createApiRouter(store: Store): Router {
     return withPaymentLock(initial.id, async () => {
       const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
       const transaction = decodeAndValidateStellarPayment(payment, input.signedXdr);
-      if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with Freighter before submission.', 400);
+      if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with VARIAL before submission.', 400);
       const txHash = stellarTransactionHash(transaction);
       if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('Signed transaction is not the exact transaction prepared by the backend.', 409);
       if (payment.stellarTxHash && payment.stellarTxHash !== txHash) throw new DomainError('Signed transaction hash does not match the backend-recorded hash.', 409);
@@ -243,7 +243,7 @@ export function createApiRouter(store: Store): Router {
       if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be submitted again.', 409);
 
       // Even an already-terminal record is checked against Horizon again. A
-      // Freighter signing response or an early return is never proof of success.
+      // VARIAL signing response or an early return is never proof of success.
       if (payment.status === 'Verified' || payment.status === 'Failed') {
         if (!payment.stellarTxHash) throw new DomainError('This terminal payment has no transaction hash to verify.', 409);
         const outcome = await reconcileStellarPayment(payment);

@@ -13,7 +13,7 @@ Nigerian consumers and alternative electricity providers need a clear way to dis
 - Nigerian location-aware provider discovery, service/plan comparison, and coverage validation.
 - Consumer, provider, and administrator workflows with server-side authorization.
 - Connection requests, provider lifecycle management, subscriptions, reviews, complaints, and audit records.
-- Clearly separated demo payments and optional Stellar Testnet XLM demonstrations with Freighter review/signing and Horizon reconciliation.
+- Clearly separated demo payments and optional Stellar Testnet XLM demonstrations with VARIAL review/signing and Horizon reconciliation.
 - Optional Soroban RPC reference recording, invocation history, and separate Horizon/Soroban evidence states.
 - In-memory demo mode for a zero-database hackathon preview and Prisma/PostgreSQL persistence for deployment.
 
@@ -25,7 +25,7 @@ Nigerian consumers and alternative electricity providers need a clear way to dis
 | API | Node.js, Express, TypeScript, Zod | Validated REST API, authentication, authorization and workflow rules |
 | Database | Prisma 7, PostgreSQL, `PrismaPg` | Production persistence and relational constraints |
 | Local preview | Explicit in-memory demo repository | Complete workflow without requiring a database; resets on API restart |
-| Payments | Stellar Testnet, Horizon, Freighter | Optional signed XLM demonstration with backend verification |
+| Payments | Stellar Testnet, Horizon, VARIAL | Optional signed XLM demonstration with backend verification |
 | Smart contract | Soroban/Rust | Purchase-request and payment-reference audit layer |
 
 The repository interface keeps business rules independent of persistence. Set `DATABASE_URL` to use PostgreSQL; leave it unset for the labelled demo store.
@@ -100,7 +100,7 @@ For the hackathon demonstration, use the in-memory demo mode so the supplied fic
 4. Submit a connection/subscription request. The API checks that the provider lists coverage for that exact state/city.
 5. Sign in as the provider and accept/reject the request. Only provider activation creates an active subscription; acceptance alone is not a physical connection.
 6. On an accepted/active request, choose **Record demo payment** for a non-blockchain record, or **Prepare Testnet payment** for a real optional XLM demonstration.
-7. Review the source, provider destination, XLM asset, amount, memo, plan and network. Explicitly confirm the review, then sign with Freighter. Signing is not submission or success.
+7. Review the source, provider destination, XLM asset, amount, memo, plan and network. Explicitly confirm the review, then sign with VARIAL. Signing is not submission or success.
 8. The API submits the exact signed envelope and independently fetches the canonical Horizon transaction and payment operation. Only that evidence can produce **Verified**. Track the record in payment history.
 
 ## Hackathon demo walkthrough and capture checklist
@@ -111,14 +111,16 @@ Use the demo sign-in buttons rather than real credentials. A complete local demo
 2. **Discovery/comparison:** open Marketplace, filter by Enugu, compare GreenGrid Demo plans, and capture coverage/verification labels.
 3. **Request submission:** submit a connection request and capture its pending state.
 4. **Provider management:** sign in as `greengrid@demo.powercircle`, accept the request, and capture the provider dashboard. Acceptance is not a physical connection claim.
-5. **Payment review:** on an accepted/active request, choose **Record demo payment** for a no-chain record. For the optional Testnet path, use a funded test wallet and review every field before Freighter signing; never claim signing equals success.
+5. **Payment review:** on an accepted/active request, choose **Record demo payment** for a no-chain record. For the optional Testnet path, use a funded test wallet and review every field before VARIAL signing; never claim signing equals success.
 6. **History/reconciliation:** open Payment records and capture demo/Testnet labels, Horizon and Soroban columns, invocation history, and pending/uncertain states. Use reconciliation only with a real backend-recorded hash.
 
 For submission screenshots, capture: marketplace filters, provider comparison, consumer request, provider acceptance, payment review, labelled payment history, and the architecture/limitations page. Do not include wallet secrets, database credentials, real personal data, or fabricated transaction hashes.
 
 ## Stellar Testnet payment flow
 
-The browser never receives a secret key. The API creates an unsigned native-XLM transaction with a payment reference memo and stores the hash of that exact transaction. Freighter signs it in the browser; the API decodes and validates the signed XDR, requires the same prepared hash, submits it if necessary, and fetches canonical Horizon evidence before marking the payment **Verified**. Demo records use the distinct **Demo recorded** state and never receive a fake transaction hash.
+The browser never receives a secret key. The API creates an unsigned native-XLM transaction with a payment reference memo and stores the hash of that exact transaction. VARIAL signs it in the browser; the API decodes and validates the signed XDR, requires the same prepared hash, submits it if necessary, and fetches canonical Horizon evidence before marking the payment **Verified**. Demo records use the distinct **Demo recorded** state and never receive a fake transaction hash.
+
+The frontend VARIAL tests mock the SDK and API boundaries for deterministic coverage. They do not represent a real wallet signature, a live Testnet submission, or independent Horizon verification; those require the manual runbook below with a real VARIAL Testnet wallet.
 
 Payment states have distinct meanings:
 
@@ -131,8 +133,8 @@ Payment states have distinct meanings:
 
 A real attempt requires:
 
-- a funded Stellar Testnet account connected in Freighter;
-- Freighter set to Testnet (`Test SDF Network ; September 2015`);
+- a funded Stellar Testnet account connected in VARIAL;
+- VARIAL set to Testnet (`Test SDF Network ; September 2015`);
 - a provider profile with a valid, provider-controlled Testnet public destination;
 - network access to `STELLAR_HORIZON_URL`.
 
@@ -152,10 +154,10 @@ The backend deliberately enables chain payments only for Testnet with the Testne
 
 These are procedures to execute with your own test identities, not results claimed by this repository.
 
-1. **Prepare identities and destination.** Fund a consumer Testnet account through Freighter/Friendbot and configure a provider-controlled Testnet public destination. Confirm Freighter is on Testnet. Never enter a secret key into PowerCircle.
+1. **Prepare identities and destination.** Fund a consumer Testnet account through VARIAL/Friendbot and configure a provider-controlled Testnet public destination. Confirm VARIAL is on Testnet. Never enter a secret key into PowerCircle.
 2. **Prepare and review.** Select an accepted/active request and plan, choose **Prepare Testnet payment**, and compare every field in the review panel. The backend returns an unsigned XDR and prepared hash; no signature has happened yet.
 3. **Incorrect fields.** Use the offline Stellar tests or a separate test transaction to verify rejection of an incorrect destination, non-native asset, wrong amount, wrong memo, extra operation and altered fee/sequence. Do not submit a deliberately wrong real payment. API validation should return a 4xx response and must not mark the record verified.
-4. **Sign and submit.** Confirm the review, sign with Freighter, and submit. A Freighter response only means a signed envelope exists. Wait for the backend response; **Verified** requires independent Horizon confirmation.
+4. **Sign and submit.** Confirm the review, sign with VARIAL, and submit. A VARIAL response only means a signed envelope exists. Wait for the backend response; **Verified** requires independent Horizon confirmation.
 5. **Independent verification.** Compare the returned hash and ledger with Horizon/a block explorer and confirm the canonical payment operation. The backend repeats this check before writing **Verified**. A verified chain payment is not proof of naira settlement, off-chain provider receipt or electricity delivery.
 6. **Duplicates and replay.** Retrying the same signed envelope must reconcile the same hash and must not create another payment. A different envelope for the same payment, or the same hash attached to another payment, must be rejected. Preparation retries for an unchanged pending request reuse the pending record.
 7. **Failed or pending outcomes.** A canonical failed transaction becomes **Failed**. A timeout, 404 before canonical availability, or Horizon/network uncertainty remains **Verification pending** (or **Submitted** while processing). Use **Check Horizon** in transaction history; it uses the backend-stored hash, never a frontend-supplied hash. Do not create a duplicate payment while the outcome is unknown. After a confirmed failure, start a new payment if needed.
@@ -183,7 +185,7 @@ npm test
 npm run build
 ```
 
-Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification, plus mocked-RPC Soroban assembly/authorization/event reconciliation and API retry/privacy boundaries. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
+The root test command runs both suites. Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification, plus mocked-RPC Soroban assembly/authorization/event reconciliation and API retry/privacy boundaries. Frontend tests cover VARIAL connection/authorization, Testnet network rejection, signing failures, signed-XDR normalization, and submission request shape with mocked boundaries. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
 
 ## Main remaining production work
 
