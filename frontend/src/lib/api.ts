@@ -1,6 +1,10 @@
 export const TOKEN_KEY = 'powercircle.token';
 export const USER_KEY = 'powercircle.user';
 
+// Same-origin deployments use the Vite proxy or a web-server /api rewrite.
+// For a separately hosted API, provide the full base URL including /api.
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '/api';
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number) { super(message); this.name = 'ApiError'; }
 }
@@ -11,7 +15,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   let response: Response;
-  try { response = await fetch(`/api${path}`, { ...options, headers }); }
+  try { response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers }); }
   catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data.error || 'Something went wrong. Please try again.', response.status);

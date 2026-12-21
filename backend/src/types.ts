@@ -3,6 +3,42 @@ export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Produc
 export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
 export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
+export type SorobanPaymentStatus = Exclude<PaymentStatus, 'Demo recorded'>;
+
+/** Current contract reference state. The paymentTxHash is the Horizon payment,
+ * not the Soroban invocation hash. */
+export interface SorobanRecord {
+  reference: string;
+  contractId: string;
+  paymentTxHash?: string;
+  /** Latest invocation hash, retained for display and reconciliation. */
+  invocationHash?: string;
+  status: SorobanPaymentStatus;
+  ledger?: number;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** An invocation attempt. Its binding and signedXdr are backend-only and are
+ * never included in Payment/API responses; only observed status is updated. */
+export interface SorobanInvocation {
+  id: string;
+  paymentId: string;
+  reference: string;
+  contractId: string;
+  invocationHash: string;
+  paymentTxHash?: string;
+  operator: string;
+  signedXdr?: string;
+  networkPassphrase?: string;
+  /** Lifecycle value requested when this exact envelope was prepared. */
+  requestedStatus?: SorobanPaymentStatus;
+  status: SorobanPaymentStatus;
+  ledger?: number;
+  error?: string;
+  createdAt: string;
+}
 
 export interface User {
   id: string;
@@ -101,6 +137,8 @@ export interface Payment {
   stellarSource?: string;
   stellarDestination?: string;
   stellarMemo?: string;
+  /** Optional Soroban audit state; never a substitute for Horizon evidence. */
+  soroban?: SorobanRecord;
   ledger?: number;
   createdAt: string;
   updatedAt?: string;
@@ -181,6 +219,22 @@ export interface Store {
   updateSubscription(id: string, status: Subscription['status'], actor: User): Promise<Subscription>;
   listPayments(user: User): Promise<Payment[]>;
   findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined>;
+  findPaymentBySorobanReference(reference: string): Promise<Payment | undefined>;
+  findPaymentBySorobanInvocationHash(invocationHash: string): Promise<Payment | undefined>;
+  findPaymentBySorobanPaymentTxHash(paymentTxHash: string): Promise<Payment | undefined>;
+  findSorobanInvocation(paymentId: string, invocationHash: string): Promise<SorobanInvocation | undefined>;
+  listSorobanInvocations(paymentId: string): Promise<SorobanInvocation[]>;
+  saveSorobanInvocation(input: {
+    paymentId: string; reference: string; contractId: string; invocationHash: string;
+    paymentTxHash?: string; operator: string; signedXdr?: string; networkPassphrase?: string; requestedStatus?: SorobanPaymentStatus; status?: SorobanPaymentStatus;
+    ledger?: number; error?: string;
+  }): Promise<SorobanInvocation>;
+  updateSorobanInvocation(invocationHash: string, input: { status: SorobanPaymentStatus; ledger?: number; error?: string }): Promise<SorobanInvocation>;
+  updateSorobanPayment(paymentId: string, input: {
+    reference: string; contractId: string; paymentTxHash?: string; invocationHash?: string;
+    status: SorobanPaymentStatus; ledger?: number; error?: string;
+    expectedStatus?: SorobanPaymentStatus; expectedInvocationHash?: string | null;
+  }): Promise<SorobanRecord>;
   createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment>;
   createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment>;
   updatePayment(id: string, input: PaymentUpdate): Promise<Payment>;

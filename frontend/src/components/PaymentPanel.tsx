@@ -94,7 +94,7 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
       setPrepared((current) => current ? { ...current, payment: result.payment } : current);
       if (result.payment.status === 'Verified') {
         setMessageKind('success');
-        setMessage(`Stellar Testnet transaction independently verified: ${result.payment.stellarTxHash}. This is not proof of electricity delivery or naira settlement.`);
+        setMessage(`Stellar Testnet transaction independently verified: ${result.payment.stellarTxHash}. The Testnet value is simulated; this is not proof of electricity delivery or naira settlement.`);
         setPrepared(null); setSignedXdr(null); setReviewConfirmed(false);
       } else if (result.payment.status === 'Failed') {
         setMessageKind('pending'); setMessage(result.message || 'Horizon confirmed that the transaction failed. No verified payment was recorded.');
@@ -119,8 +119,8 @@ export function PaymentPanel({ request, onRefresh }: { request: ConnectionReques
   const messageClass = messageKind === 'success' ? 'bg-emerald-50 text-emerald-800' : messageKind === 'pending' ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700';
 
   return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Payment demonstration</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · optional</span></div>
-    <p className="mt-2 text-xs leading-5 text-slate-500">Record a labelled demo entry or complete a real Testnet XLM payment with Freighter. Naira plan price is a reference, not an automatic conversion or settlement.</p>
+    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Payment demonstration</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · optional</span></div>
+    <p className="mt-2 text-xs leading-5 text-slate-500">Record a labelled demo entry or complete a Testnet XLM demonstration payment with Freighter. Testnet XLM is a simulated value; the naira plan price is a reference, not an automatic conversion or settlement.</p>
     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
       <button className="btn-ghost !py-2" disabled={busy} onClick={demoPayment}>Record demo payment</button>
       {!prepared && <button className="btn-primary !py-2" disabled={busy} onClick={preparePayment}>{busy ? 'Connecting…' : 'Prepare Testnet payment'}</button>}

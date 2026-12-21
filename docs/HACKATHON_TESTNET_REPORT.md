@@ -2,7 +2,7 @@
 
 **Execution date:** 2026-12-21 (UTC)  
 **Scope:** Stellar Testnet demonstration only. Testnet XLM has no naira denomination or real monetary value.  
-**Status:** **Blocked before contract compilation and live Testnet execution.** No deployment, wallet activity, transaction hash, or successful contract test is claimed.
+**Status:** **Backend Soroban adapter implemented with offline mocked tests; contract compilation and live Testnet execution remain blocked.** No deployment, wallet activity, transaction hash, or successful contract test is claimed.
 
 ## 1. Existing contract inspected
 
@@ -10,7 +10,7 @@ The existing source is `contracts/powercircle-payments/src/lib.rs`, with its cra
 
 Its architecture was retained: it is an audit/reference layer for purchase requests, selected plan references, authorized lifecycle transitions, payment states, transaction-hash replay protection, and events. It does **not** transfer tokens, settle naira, or prove that electricity was delivered. No contract architecture replacement was made.
 
-The backend and frontend contain the Stellar payment preparation/review/signing/submission/reconciliation flow. The inspected backend does not contain a Soroban contract client or contract deployment configuration beyond the optional `SOROBAN_CONTRACT_ID` environment placeholder. Phase 3 integration therefore remains to be implemented; source presence alone is not an on-chain integration.
+The backend and frontend contain the Stellar payment preparation/review/signing/submission/reconciliation flow. The backend now also contains a Soroban RPC adapter, separate Horizon/invocation hashes, backend-only signed retry envelopes, invocation persistence, and sanitized history responses. The frontend displays Soroban status/history separately from Horizon verification. These are source and offline-test results only: no contract deployment configuration, contract ID, or live on-chain integration is claimed.
 
 ## 2. Checks actually executed
 
@@ -22,7 +22,7 @@ The backend and frontend contain the Stellar payment preparation/review/signing/
 | Native contract tests | `cargo test --offline` in a temporary copy failed during dependency resolution: `no matching package named soroban-sdk found`. No contract tests ran and no test pass is claimed. |
 | Stellar CLI | `stellar` is not installed. The official CLI 30.1.0 release metadata and SHA-256 digest were inspected, but the binary download could not be completed because the release-asset hosts are unreachable from this sandbox. |
 | GitHub Actions | `.github/workflows/soroban-contract.yml` was added for native tests and `stellar contract build`. The dispatched run `50890814590` failed before any job step because GitHub reported that the account is locked due to a billing issue. The workflow is now manual-only; it performs no deployment or wallet operation. |
-| Offline application checks | `npm test` passed 30/30 tests in 3 files, and `npm run typecheck` passed for backend and frontend. These tests use mocked submission/reconciliation boundaries and do not prove live Horizon or Testnet behavior. |
+| Offline application checks | `npm test` passed 45/45 tests in 6 files, and backend/frontend typechecks and production builds passed. The Soroban tests use the real SDK transaction/XDR code with RPC mocked; they do not prove live Horizon, Soroban RPC, contract, or Testnet behavior. Prisma schema validation could not download its engine because the sandbox network connection was blocked. |
 | Testnet connectivity | Requests to Horizon Testnet, Soroban Testnet RPC, and Friendbot failed with TLS connection errors in this sandbox. |
 | Freighter/browser | No Freighter executable, browser wallet session, or browser automation runtime is available. No wallet was connected or funded. |
 
@@ -62,13 +62,13 @@ Perform these steps in an environment with Rust, crates.io access, Stellar CLI, 
 
 3. **Deploy only to Testnet.** From the contract directory, deploy the built WASM with the administrator identity and the constructor's administrator public key. Save the actual contract ID, deployment transaction hash, WASM hash, RPC endpoint, and timestamp from the command output. Independently read the contract back through Soroban RPC or a block explorer before invoking it.
 
-4. **Implement and test Phase 3 integration before relying on it.** Add a backend Soroban client using the deployed contract ID and authorized backend identity. Bind each purchase request to its contract reference, respect `require_auth`, enforce unique transaction hashes, and reconcile contract events with backend payment records. Add tests for authorization, duplicate hashes, pending/failed states, and event reconciliation. Do not treat a contract event or an on-chain payment as proof of electricity delivery.
+4. **Review and test the Phase 3 integration against the deployed contract.** The backend adapter now exists; configure its deployed contract ID, RPC URL, and authorized backend identity in the deployment secret environment. Bind each purchase request to its contract reference, respect `require_auth`, enforce unique transaction hashes, and reconcile contract events with backend payment records. Run the offline authorization/duplicate/pending/failed/event tests, then perform a separately authorized Testnet invocation and independent read-back. Do not treat a contract event or an on-chain payment as proof of electricity delivery.
 
 5. **Run the consumer journey in Freighter.** Log in as the consumer, discover a provider, select a plan, and request service. Have the provider accept the request and configure a valid Testnet public destination. In the payment panel, choose a small explicitly labelled demonstration amount such as `0.001 XLM` (confirm sufficient Testnet funds for the network fee), review the source, destination, native XLM asset, amount, memo, plan, and Testnet passphrase, then sign with Freighter.
 
 6. **Verify before displaying success.** Submit through the backend and independently fetch the canonical Horizon transaction and its payment operation. Update the dashboard only when the backend records `Verified`. Keep `Submitted` and `Verification pending` distinct from `Verified` and `Failed`; retry only the same signed envelope/hash and reconcile uncertain outcomes rather than creating duplicates.
 
-7. **Record the Soroban reference and final evidence.** After the Phase 3 client is implemented and authorized, invoke the contract with the consumer/provider/administrator identity appropriate to the operation. Save the contract invocation hash, payment reference, contract event, Horizon transaction hash, ledger, and operation evidence in the deployment record. The consumer dashboard should show the verified transaction and contract reference without claiming physical delivery.
+7. **Record the Soroban reference and final evidence.** After the Phase 3 adapter is configured and authorized, invoke the contract with the consumer/provider/administrator identity appropriate to the operation. Save the contract invocation hash, payment reference, contract event, Horizon transaction hash, ledger, and operation evidence in the deployment record. The consumer dashboard shows the verified transaction and contract reference separately without claiming physical delivery.
 
 ## 5. Remaining requirements
 
@@ -76,6 +76,6 @@ Perform these steps in an environment with Rust, crates.io access, Stellar CLI, 
 - Obtain the `wasm32v1-none` standard-library component and crates.io dependencies.
 - Install Stellar CLI 30.1.0+ and verify its version and Testnet RPC configuration.
 - Provide funded Testnet administrator, consumer, and provider identities and a Freighter-enabled browser.
-- Implement and test the backend Soroban integration; no such live integration was completed in this run.
+- Configure and test the backend Soroban adapter against a real deployed contract; the offline adapter tests passed, but no live Soroban integration was completed in this run.
 - Configure PostgreSQL and the backend deployment environment if the demonstration uses persistent storage.
 - Record real hashes and evidence only after the corresponding commands succeed.

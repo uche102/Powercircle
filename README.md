@@ -4,6 +4,19 @@ A Stellar-powered electricity marketplace connecting Nigerian consumers with alt
 
 > **Demonstration boundary:** every provider, review, price and availability record in the local demo is fictional. PowerCircle is not an electricity distribution company. Platform verification is not regulatory licensing, and a request or payment never proves physical electricity delivery.
 
+## Problem and solution
+
+Nigerian consumers and alternative electricity providers need a clear way to discover plans, request service, track requests, and keep payment evidence separate from physical delivery claims. PowerCircle provides a role-based marketplace and request workflow, labelled demo/Testnet payment records, canonical Stellar verification, and an optional Soroban audit layer. It is a hackathon MVP, not a utility billing or electricity-delivery platform.
+
+## Key features
+
+- Nigerian location-aware provider discovery, service/plan comparison, and coverage validation.
+- Consumer, provider, and administrator workflows with server-side authorization.
+- Connection requests, provider lifecycle management, subscriptions, reviews, complaints, and audit records.
+- Clearly separated demo payments and optional Stellar Testnet XLM demonstrations with Freighter review/signing and Horizon reconciliation.
+- Optional Soroban RPC reference recording, invocation history, and separate Horizon/Soroban evidence states.
+- In-memory demo mode for a zero-database hackathon preview and Prisma/PostgreSQL persistence for deployment.
+
 ## Architecture
 
 | Layer | Technology | Purpose |
@@ -56,6 +69,29 @@ Prisma 7 uses the generated client in `src/generated/prisma` and the `@prisma/ad
 
 The schema covers users, roles/permissions, consumer and provider profiles, verification records and document metadata, service areas, services, pricing plans, requests, subscriptions, payments, Stellar transaction references, reviews, complaints and audit logs. Payments snapshot `planId` and `planName`; Stellar memos, prepared hashes and submitted hashes have uniqueness constraints. The `VERIFICATION_PENDING` enum value and new payment columns require a migration/backfill review for an existing database.
 
+## Production deployment
+
+PowerCircle is a **two-service application**: a static Vite frontend and a Node/Express API. A single static frontend deployment cannot provide the API by itself.
+
+1. Deploy the API as a Node service with `DATABASE_URL` set for PostgreSQL, or leave it unset only for the resettable in-memory demo. Set a random `AUTH_SECRET` of at least 32 characters in production/PostgreSQL mode. Set `CORS_ORIGIN` to the exact frontend origin(s) when the services use different origins.
+2. Generate and review the Prisma client and migrations in an environment with Prisma engine access and a PostgreSQL database. This repository does not include a checked-in initial migration; create it with `npx prisma migrate dev --name init` during development, review it, commit it, and use `npx prisma migrate deploy` in production. Do not run a production migration against an unreviewed schema.
+3. Build both applications. The normal offline/demo build is `npm run build`. For a PostgreSQL production build, use `npm run build:production`, which runs Prisma generation before compiling the backend and then builds the frontend.
+4. Start the API with `npm --prefix backend start` after the production build. The frontend can be hosted separately; set `VITE_API_BASE_URL` to the full API base URL including `/api`, for example `https://api.example.com/api`. Leave it unset when the web host rewrites same-origin `/api` requests to the API.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `AUTH_SECRET` | Production/PostgreSQL | Stable signing secret for bearer sessions; minimum 32 characters |
+| `DATABASE_URL` | PostgreSQL mode | Direct PostgreSQL connection string; unset selects demo mode |
+| `CORS_ORIGIN` | Cross-origin frontend/API | Comma-separated exact frontend origins |
+| `VITE_API_BASE_URL` | Separate API origin | Full frontend API base URL, including `/api` |
+| `PORT` | Optional | API listen port; defaults to `3001` |
+| `API_PROXY_TARGET` | Local development only | Vite `/api` proxy target |
+| `STELLAR_NETWORK`, `STELLAR_HORIZON_URL`, `STELLAR_NETWORK_PASSPHRASE` | Optional Testnet payments | Testnet-only Horizon configuration |
+| `STELLAR_RPC_URL`, `SOROBAN_CONTRACT_ID` | Optional Soroban reads/reconciliation | Deployed Testnet contract and RPC endpoint |
+| `SOROBAN_OPERATOR_PUBLIC_KEY`, `SOROBAN_OPERATOR_SECRET` | Optional Soroban writes | Authorized backend identity; keep the secret in a secret manager |
+
+For the hackathon demonstration, use the in-memory demo mode so the supplied fictional providers, demo accounts, requests, and payment history are available immediately. PostgreSQL mode does not seed those demo accounts and disables demo sign-in; use normal registration and your own seeded data there.
+
 ## Consumer journey
 
 1. Register or use the consumer demo and confirm a Nigerian state/city.
@@ -66,6 +102,19 @@ The schema covers users, roles/permissions, consumer and provider profiles, veri
 6. On an accepted/active request, choose **Record demo payment** for a non-blockchain record, or **Prepare Testnet payment** for a real optional XLM demonstration.
 7. Review the source, provider destination, XLM asset, amount, memo, plan and network. Explicitly confirm the review, then sign with Freighter. Signing is not submission or success.
 8. The API submits the exact signed envelope and independently fetches the canonical Horizon transaction and payment operation. Only that evidence can produce **Verified**. Track the record in payment history.
+
+## Hackathon demo walkthrough and capture checklist
+
+Use the demo sign-in buttons rather than real credentials. A complete local demonstration is:
+
+1. **Consumer registration/login:** register a new consumer or use `consumer@demo.powercircle`; capture the dashboard and location.
+2. **Discovery/comparison:** open Marketplace, filter by Enugu, compare GreenGrid Demo plans, and capture coverage/verification labels.
+3. **Request submission:** submit a connection request and capture its pending state.
+4. **Provider management:** sign in as `greengrid@demo.powercircle`, accept the request, and capture the provider dashboard. Acceptance is not a physical connection claim.
+5. **Payment review:** on an accepted/active request, choose **Record demo payment** for a no-chain record. For the optional Testnet path, use a funded test wallet and review every field before Freighter signing; never claim signing equals success.
+6. **History/reconciliation:** open Payment records and capture demo/Testnet labels, Horizon and Soroban columns, invocation history, and pending/uncertain states. Use reconciliation only with a real backend-recorded hash.
+
+For submission screenshots, capture: marketplace filters, provider comparison, consumer request, provider acceptance, payment review, labelled payment history, and the architecture/limitations page. Do not include wallet secrets, database credentials, real personal data, or fabricated transaction hashes.
 
 ## Stellar Testnet payment flow
 
@@ -118,7 +167,7 @@ The API endpoint `POST /api/payments/:id/stellar/reconcile` is consumer-only and
 
 `contracts/powercircle-payments` contains Rust source for recording purchase requests, selected plan references, authorized lifecycle transitions, immutable payment references, transaction hashes and events. It is an audit layer, not a token-transfer or delivery contract. See its README for compatible Rust/Stellar CLI versions, native tests, WASM build and manual Testnet deployment commands.
 
-The contract source includes tests for authorization, lifecycle and payment transitions, replay and idempotency. **Contract compilation and deployment are not claimed until actually run with a compatible toolchain.** No real Testnet transaction or independent real-transaction verification is claimed by the repository's offline tests.
+The contract source includes tests for authorization, lifecycle and payment transitions, replay and idempotency. The backend also includes an optional Soroban RPC adapter with exact-envelope retry persistence, authorization checks, canonical response/event reconciliation, and sanitized invocation history. The contract requires an existing purchase request and a consumer-or-admin operator; register that request with the appropriate signature before recording a payment reference. Horizon payment verification and Soroban contract verification remain separate; both are required for the UI's dual-verified count. **Contract compilation and deployment are not claimed until actually run with a compatible toolchain.** No real Testnet transaction or independent real-transaction verification is claimed by the repository's offline tests.
 
 ## Verification and regulation
 
@@ -134,11 +183,11 @@ npm test
 npm run build
 ```
 
-Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
+Backend tests cover location filtering, coverage rejection, request lifecycle authorization, subscription activation, demo-payment separation, plan binding, hash replay/immutability, exact Stellar field validation and canonical Horizon verification, plus mocked-RPC Soroban assembly/authorization/event reconciliation and API retry/privacy boundaries. Frontend and backend production builds are also available through the root scripts. Contract tests require the separate Rust toolchain described in the contract README.
 
 ## Main remaining production work
 
-- Run Prisma generation/migrations against a real PostgreSQL instance in CI or a developer environment and verify the new payment constraints/backfill.
+- Create, review, and commit the initial Prisma migration in a normal Prisma/PostgreSQL environment; no initial migration is checked in. Verify generation, migration, constraints, and backfill before production deployment.
 - Install Rust 1.91+ and Stellar CLI 30.1.0+, then run the Soroban native tests and `stellar contract build`; review and optionally deploy the contract to Testnet.
 - Execute a real Testnet payment with funded test identities and a provider-controlled destination, then independently verify and record the actual result.
 - Add persistent document storage, production email/notification integrations, naira payment rails and a full security review before handling real value.

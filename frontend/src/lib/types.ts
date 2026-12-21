@@ -3,6 +3,32 @@ export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Produc
 export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
 export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
+export type SorobanPaymentStatus = Exclude<PaymentStatus, 'Demo recorded'>;
+
+export interface SorobanRecord {
+  reference: string;
+  contractId: string;
+  paymentTxHash?: string;
+  invocationHash?: string;
+  status: SorobanPaymentStatus;
+  ledger?: number;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface SorobanInvocationView {
+  id: string;
+  paymentId: string;
+  reference: string;
+  contractId: string;
+  invocationHash: string;
+  paymentTxHash?: string;
+  requestedStatus?: SorobanPaymentStatus;
+  status: SorobanPaymentStatus;
+  ledger?: number;
+  error?: string;
+  createdAt: string;
+}
 
 export interface User { id: string; name: string; email: string; role: Role; state?: string; city?: string; providerId?: string; createdAt: string; }
 export interface ServiceArea { state: string; cities: string[]; }
@@ -25,6 +51,7 @@ export interface Payment {
   id: string; requestId: string; planId: string; planName: string; consumerId: string; providerId: string; amountNGN: number; asset: string; amountAsset: string;
   status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarPreparedHash?: string; stellarAccount?: string;
   stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string; updatedAt?: string;
+  soroban?: SorobanRecord;
 }
 export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }
 export interface Complaint { id: string; reporter: string; target: string; category: string; details: string; status: 'Open' | 'Investigating' | 'Resolved'; createdAt: string; }
