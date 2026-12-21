@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -5,7 +6,15 @@ import { createApiRouter } from './routes/api.js';
 import { createStore } from './lib/store.js';
 import { DomainError } from './lib/errors.js';
 
+function validateRuntimeConfig() {
+  const requiresStableSessionSecret = process.env.NODE_ENV === 'production' || Boolean(process.env.DATABASE_URL);
+  if (requiresStableSessionSecret && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 32)) {
+    throw new Error('AUTH_SECRET must be set to at least 32 characters in production or PostgreSQL mode. Refusing to start with an ephemeral session secret.');
+  }
+}
+
 async function main() {
+  validateRuntimeConfig();
   const store = await createStore();
   const app = express();
   app.disable('x-powered-by');
