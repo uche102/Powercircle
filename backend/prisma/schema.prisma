@@ -1,0 +1,274 @@
+generator client {
+  provider      = "prisma-client"
+  output        = "../src/generated/prisma"
+  moduleFormat  = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  CONSUMER
+  PROVIDER
+  ADMIN
+}
+
+enum Permission {
+  DISCOVER_PROVIDERS
+  MANAGE_OWN_PROFILE
+  MANAGE_PROVIDER_LISTING
+  MANAGE_CUSTOMER_REQUESTS
+  REVIEW_PROVIDERS
+  MANAGE_MARKETPLACE
+}
+
+enum ProviderCategory {
+  SOLAR
+  MINI_GRID
+  INDEPENDENT_POWER_PRODUCER
+  COMMERCIAL_INDUSTRIAL
+  BATTERY_BACKED
+}
+
+enum VerificationStatus {
+  PENDING_VERIFICATION
+  VERIFIED_PLATFORM
+  REJECTED
+  SUSPENDED
+}
+
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUBMITTED
+  VERIFIED
+  FAILED
+  REFUNDED
+  DEMO_RECORDED
+}
+
+enum ComplaintStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+}
+
+model User {
+  id                String             @id @default(cuid())
+  name              String
+  email             String             @unique
+  passwordHash      String
+  role              Role
+  createdAt         DateTime           @default(now())
+  consumerProfile   ConsumerProfile?
+  providerProfile   ProviderProfile?
+  verificationReviews VerificationRecord[] @relation("Reviewer")
+  auditLogs         AuditLog[]
+}
+
+model ConsumerProfile {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  state     String
+  city      String
+  requests  ConnectionRequest[]
+  subscriptions Subscription[]
+  payments  Payment[]
+}
+
+model RolePermission {
+  id         String     @id @default(cuid())
+  role       Role
+  permission Permission
+
+  @@unique([role, permission])
+}
+
+model ProviderProfile {
+  id              String              @id @default(cuid())
+  userId          String              @unique
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name            String
+  description     String
+  category        ProviderCategory
+  verification    VerificationStatus  @default(PENDING_VERIFICATION)
+  regulatoryNote  String
+  residential     Boolean             @default(true)
+  commercial      Boolean             @default(true)
+  available       Boolean             @default(true)
+  stellarPublicKey String?
+  serviceAreas    ProviderServiceArea[]
+  services        ElectricService[]
+  requests        ConnectionRequest[]
+  subscriptions   Subscription[]
+  payments        Payment[]
+  reviews         CustomerReview[]
+  verificationRecords VerificationRecord[]
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+}
+
+model ProviderServiceArea {
+  id         String          @id @default(cuid())
+  providerId String
+  provider   ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  state      String
+  city       String
+
+  @@unique([providerId, state, city])
+}
+
+model ElectricService {
+  id          String          @id @default(cuid())
+  providerId  String
+  provider    ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  name        String
+  description String
+  category    ProviderCategory
+  requirements Json
+  residential Boolean         @default(true)
+  commercial  Boolean         @default(true)
+  available   Boolean         @default(true)
+  plans       PricingPlan[]
+}
+
+model PricingPlan {
+  id          String          @id @default(cuid())
+  serviceId   String
+  service     ElectricService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  name        String
+  priceNGN    Int
+  unit        String
+  billing     String        @default("Monthly")
+  description String
+  requests    ConnectionRequest[]
+  subscriptions Subscription[]
+}
+
+model VerificationRecord {
+  id          String             @id @default(cuid())
+  providerId  String
+  provider    ProviderProfile    @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  status      VerificationStatus
+  note        String
+  documents   Json
+  reviewerId  String?
+  reviewer    User?              @relation("Reviewer", fields: [reviewerId], references: [id])
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+}
+
+model ConnectionRequest {
+  id          String           @id @default(cuid())
+  consumerId  String
+  consumer    ConsumerProfile  @relation(fields: [consumerId], references: [id], onDelete: Cascade)
+  providerId  String
+  provider    ProviderProfile  @relation(fields: [providerId], references: [id])
+  planId      String
+  plan        PricingPlan      @relation(fields: [planId], references: [id])
+  state       String
+  city        String
+  address     String
+  status      RequestStatus    @default(PENDING)
+  note        String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  subscription Subscription?
+  payments    Payment[]
+}
+
+model Subscription {
+  id          String             @id @default(cuid())
+  requestId   String             @unique
+  request     ConnectionRequest  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  consumerId  String
+  consumer    ConsumerProfile    @relation(fields: [consumerId], references: [id])
+  providerId  String
+  provider    ProviderProfile    @relation(fields: [providerId], references: [id])
+  planId      String
+  plan        PricingPlan        @relation(fields: [planId], references: [id])
+  status      SubscriptionStatus @default(ACTIVE)
+  startedAt   DateTime           @default(now())
+  endedAt     DateTime?
+}
+
+model Payment {
+  id             String            @id @default(cuid())
+  requestId      String
+  request        ConnectionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  consumerId     String
+  consumer       ConsumerProfile   @relation(fields: [consumerId], references: [id])
+  providerId     String
+  provider       ProviderProfile   @relation(fields: [providerId], references: [id])
+  amountNGN      Int
+  asset          String
+  amountAsset    String
+  status         PaymentStatus     @default(PENDING)
+  network        String            @default("demo")
+  demo           Boolean           @default(true)
+  stellarSource      String?
+  stellarDestination String?
+  stellarMemo        String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  stellar        StellarTransaction?
+}
+
+model StellarTransaction {
+  id        String   @id @default(cuid())
+  paymentId String   @unique
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  txHash    String   @unique
+  network   String
+  status    String
+  ledger    Int?
+  createdAt DateTime @default(now())
+}
+
+model CustomerReview {
+  id         String          @id @default(cuid())
+  providerId String
+  provider   ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  author     String
+  rating     Int
+  comment    String
+  demo       Boolean         @default(true)
+  createdAt  DateTime        @default(now())
+}
+
+model Complaint {
+  id          String          @id @default(cuid())
+  reporter    String
+  target      String
+  category    String
+  details     String
+  status      ComplaintStatus @default(OPEN)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  actor     User?    @relation(fields: [actorId], references: [id])
+  action    String
+  detail    String
+  createdAt DateTime @default(now())
+}
