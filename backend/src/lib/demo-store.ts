@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
 import { DomainError } from './errors.js';
+import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
   Store, Subscription, User, VerificationRecord, VerificationStatus,
 } from '../types.js';
@@ -56,7 +57,7 @@ export class DemoStore implements Store {
     this.requests.set(pending.id, pending);
     this.requests.set(active.id, active);
     this.subscriptions.set('demo-subscription-active', { id: 'demo-subscription-active', requestId: active.id, consumerId: active.consumerId, providerId: active.providerId, planName: active.planName, status: 'Active', startedAt: active.updatedAt });
-    this.payments.set('demo-payment-recorded', { id: 'demo-payment-recorded', requestId: active.id, consumerId: active.consumerId, providerId: active.providerId, amountNGN: 5000, asset: 'DEMO-NGN', amountAsset: '5000 DEMO-NGN', status: 'Demo recorded', network: 'demo', demo: true, createdAt: '2026-03-09T10:00:00.000Z' });
+    this.payments.set('demo-payment-recorded', { id: 'demo-payment-recorded', requestId: active.id, planId: active.planId, planName: active.planName, consumerId: active.consumerId, providerId: active.providerId, amountNGN: 5000, asset: 'DEMO-NGN', amountAsset: '5000 DEMO-NGN', status: 'Demo recorded', network: 'demo', demo: true, createdAt: '2026-03-09T10:00:00.000Z' });
     this.audits.push({ id: 'demo-audit-seed', actor: 'System', action: 'Demo data seeded', detail: 'Fictional marketplace records; no real provider or supply claim.', createdAt: now() });
   }
 
@@ -216,6 +217,10 @@ export class DemoStore implements Store {
     if (user.role === 'provider') result = result.filter((item) => item.providerId === user.providerId);
     return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
   }
+  async findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined> {
+    const payment = [...this.payments.values()].find((item) => item.stellarTxHash === txHash);
+    return payment ? clone(payment) : undefined;
+  }
   private async payableRequest(consumer: User, requestId: string) {
     const request = this.requests.get(requestId);
     if (!request || request.consumerId !== consumer.id) throw new DomainError('Request not found.', 404);
@@ -227,7 +232,7 @@ export class DemoStore implements Store {
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
     const { request, plan } = await this.payableRequest(input.consumer, input.requestId);
-    const payment: Payment = { id: id('payment'), requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now() };
+    const payment: Payment = { id: id('payment'), requestId: request.id, planId: plan.id, planName: plan.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now(), updatedAt: now() };
     this.payments.set(payment.id, payment);
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${payment.id}; no blockchain transaction`);
     return clone(payment);
@@ -236,14 +241,51 @@ export class DemoStore implements Store {
     const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
     if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const payment: Payment = { id: paymentId, requestId: request.id, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now() };
+    const payment: Payment = { id: paymentId, requestId: request.id, planId: plan.id, planName: plan.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now() };
     this.payments.set(payment.id, payment);
     return clone(payment);
   }
-  async updatePayment(paymentId: string, input: { status: Payment['status']; stellarTxHash?: string; ledger?: number }): Promise<Payment> {
+  async updatePayment(paymentId: string, input: PaymentUpdate): Promise<Payment> {
     const payment = this.payments.get(paymentId);
     if (!payment) throw new DomainError('Payment not found.', 404);
-    Object.assign(payment, input);
+    if (input.expectedStatus !== undefined && payment.status !== input.expectedStatus) {
+      throw new DomainError('This payment changed while it was being processed. Reload and reconcile it before retrying.', 409);
+    }
+    const expectedHash = input.expectedTxHash === null ? undefined : input.expectedTxHash;
+    if (input.expectedTxHash !== undefined && payment.stellarTxHash !== expectedHash) {
+      throw new DomainError('This payment transaction hash changed while it was being processed.', 409);
+    }
+    const terminal = ['Verified', 'Failed', 'Refunded'].includes(payment.status);
+    if (terminal && input.status !== payment.status) {
+      throw new DomainError(`A ${payment.status} payment cannot be changed. Create a new payment if a new attempt is required.`, 409);
+    }
+    const nextHash = input.stellarTxHash ?? payment.stellarTxHash;
+    if (!canTransitionPayment(payment.status, input.status)) {
+      throw new DomainError(`Cannot change payment from ${payment.status} to ${input.status}.`, 409);
+    }
+    if (paymentRequiresTransactionHash(input.status) && !nextHash) {
+      throw new DomainError(`A ${input.status} payment requires a backend-recorded transaction hash.`, 409);
+    }
+    if (input.stellarTxHash !== undefined) {
+      if (payment.stellarTxHash && payment.stellarTxHash !== input.stellarTxHash) {
+        throw new DomainError('A payment transaction hash is immutable.', 409);
+      }
+      const other = [...this.payments.values()].find((item) => item.id !== paymentId && item.stellarTxHash === input.stellarTxHash);
+      if (other) throw new DomainError(`This transaction is already attached to payment ${other.id}.`, 409);
+      payment.stellarTxHash = input.stellarTxHash;
+    }
+    if (input.stellarPreparedHash !== undefined) {
+      if (payment.stellarPreparedHash && payment.stellarPreparedHash !== input.stellarPreparedHash
+        && !(payment.status === 'Pending' && !payment.stellarTxHash)) {
+        throw new DomainError('Prepare the payment again instead of replacing its transaction hash.', 409);
+      }
+      const other = [...this.payments.values()].find((item) => item.id !== paymentId && item.stellarPreparedHash === input.stellarPreparedHash);
+      if (other) throw new DomainError('This prepared transaction is already attached to another payment.', 409);
+      payment.stellarPreparedHash = input.stellarPreparedHash;
+    }
+    if (input.ledger !== undefined) payment.ledger = input.ledger;
+    payment.status = input.status;
+    payment.updatedAt = now();
     await this.addAudit(undefined, 'payment.status_changed', `${payment.id} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
     return clone(payment);
   }

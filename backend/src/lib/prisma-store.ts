@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError } from './errors.js';
+import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
   VerificationStatus,
@@ -17,13 +18,14 @@ const verificationToDb = { 'Pending verification': 'PENDING_VERIFICATION', 'Veri
 const verificationFromDb = { PENDING_VERIFICATION: 'Pending verification', VERIFIED_PLATFORM: 'Verified (platform)', REJECTED: 'Rejected', SUSPENDED: 'Suspended' } as const;
 const requestToDb = { Pending: 'PENDING', Accepted: 'ACCEPTED', Rejected: 'REJECTED', Active: 'ACTIVE', Completed: 'COMPLETED', Cancelled: 'CANCELLED' } as const;
 const requestFromDb = { PENDING: 'Pending', ACCEPTED: 'Accepted', REJECTED: 'Rejected', ACTIVE: 'Active', COMPLETED: 'Completed', CANCELLED: 'Cancelled' } as const;
-const paymentToDb = { Pending: 'PENDING', Submitted: 'SUBMITTED', Verified: 'VERIFIED', Failed: 'FAILED', Refunded: 'REFUNDED', 'Demo recorded': 'DEMO_RECORDED' } as const;
-const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFIED: 'Verified', FAILED: 'Failed', REFUNDED: 'Refunded', DEMO_RECORDED: 'Demo recorded' } as const;
+const paymentToDb = { Pending: 'PENDING', Submitted: 'SUBMITTED', 'Verification pending': 'VERIFICATION_PENDING', Verified: 'VERIFIED', Failed: 'FAILED', Refunded: 'REFUNDED', 'Demo recorded': 'DEMO_RECORDED' } as const;
+const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFICATION_PENDING: 'Verification pending', VERIFIED: 'Verified', FAILED: 'Failed', REFUNDED: 'Refunded', DEMO_RECORDED: 'Demo recorded' } as const;
 
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : value;
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
 const providerInclude = { user: true, serviceAreas: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
+const paymentInclude = { consumer: { include: { user: true } }, provider: true, request: { include: { plan: true } }, plan: true, stellar: true } as const;
 
 function userFromRecord(record: any): User {
   return {
@@ -67,12 +69,15 @@ function requestFromRecord(record: any): ConnectionRequest {
 }
 function paymentFromRecord(record: any): Payment {
   return {
-    id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId,
+    id: record.id, requestId: record.requestId,
+    planId: record.planId ?? record.request?.planId ?? record.plan?.id,
+    planName: record.planName ?? record.request?.plan?.name ?? record.plan?.name,
+    consumerId: record.consumer.userId, providerId: record.providerId,
     amountNGN: record.amountNGN, asset: record.asset, amountAsset: record.amountAsset,
     status: paymentFromDb[record.status as keyof typeof paymentFromDb], network: record.network, demo: record.demo,
-    stellarTxHash: record.stellar?.txHash, stellarAccount: record.stellarSource ?? undefined,
+    stellarTxHash: record.stellar?.txHash, stellarPreparedHash: record.stellarPreparedHash ?? undefined, stellarAccount: record.stellarSource ?? undefined,
     stellarSource: record.stellarSource ?? undefined, stellarDestination: record.stellarDestination ?? undefined,
-    stellarMemo: record.stellarMemo ?? undefined, ledger: record.stellar?.ledger ?? undefined, createdAt: iso(record.createdAt),
+    stellarMemo: record.stellarMemo ?? undefined, ledger: record.stellar?.ledger ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
   };
 }
 
@@ -240,10 +245,15 @@ export class PrismaStore implements Store {
   async listPayments(user: User): Promise<Payment[]> {
     if (user.role === 'provider' && !user.providerId) return [];
     const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
-    const records = await this.db.payment.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, stellar: true }, orderBy: { createdAt: 'desc' } });
+    const records = await this.db.payment.findMany({ where, include: paymentInclude, orderBy: { createdAt: 'desc' } });
     return records.map(paymentFromRecord);
   }
+  async findPaymentByStellarTxHash(txHash: string): Promise<Payment | undefined> {
+    const record = await this.db.payment.findFirst({ where: { stellar: { txHash } }, include: paymentInclude });
+    return record ? paymentFromRecord(record) : undefined;
+  }
   private async payableRequest(consumer: User, requestId: string) {
+    if (consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment records.', 403);
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: { ...requestInclude, provider: { include: providerInclude } } });
     if (!record || record.consumer.userId !== consumer.id) throw new DomainError('Request not found.', 404);
     if (!['ACCEPTED', 'ACTIVE'].includes(record.status)) throw new DomainError('A request must be accepted before payment.', 409);
@@ -251,7 +261,7 @@ export class PrismaStore implements Store {
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
     const record = await this.payableRequest(input.consumer, input.requestId);
-    const created = await this.db.payment.create({ data: { requestId: record.id, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: paymentInclude });
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${created.id}; no blockchain transaction`);
     return paymentFromRecord(created);
   }
@@ -259,15 +269,69 @@ export class PrismaStore implements Store {
     const record = await this.payableRequest(input.consumer, input.requestId);
     if (!record.provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
+    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, planId: record.planId, planName: record.plan.name, consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: paymentInclude });
     return paymentFromRecord(created);
   }
-  async updatePayment(paymentId: string, input: { status: Payment['status']; stellarTxHash?: string; ledger?: number }): Promise<Payment> {
-    const updated = await this.db.payment.update({ where: { id: paymentId }, data: { status: paymentToDb[input.status] }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
-    if (input.stellarTxHash) await this.db.stellarTransaction.upsert({ where: { paymentId }, update: { txHash: input.stellarTxHash, status: input.status, ledger: input.ledger ?? null, network: updated.network }, create: { paymentId, txHash: input.stellarTxHash, status: input.status, ledger: input.ledger ?? null, network: updated.network } });
-    await this.addAudit(undefined, 'payment.status_changed', `${paymentId} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
-    const record = await this.db.payment.findUnique({ where: { id: paymentId }, include: { consumer: { include: { user: true } }, provider: true, stellar: true } });
-    return paymentFromRecord(record);
+  async updatePayment(paymentId: string, input: PaymentUpdate): Promise<Payment> {
+    const currentRecord = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
+    if (!currentRecord) throw new DomainError('Payment not found.', 404);
+    const current = paymentFromRecord(currentRecord);
+    if (input.expectedStatus !== undefined && current.status !== input.expectedStatus) {
+      throw new DomainError('This payment changed while it was being processed. Reload and reconcile it before retrying.', 409);
+    }
+    const expectedHash = input.expectedTxHash === null ? undefined : input.expectedTxHash;
+    if (input.expectedTxHash !== undefined && current.stellarTxHash !== expectedHash) {
+      throw new DomainError('This payment transaction hash changed while it was being processed.', 409);
+    }
+    if (['Verified', 'Failed', 'Refunded'].includes(current.status) && input.status !== current.status) {
+      throw new DomainError(`A ${current.status} payment cannot be changed. Create a new payment if a new attempt is required.`, 409);
+    }
+    const nextHash = input.stellarTxHash ?? current.stellarTxHash;
+    if (!canTransitionPayment(current.status, input.status)) {
+      throw new DomainError(`Cannot change payment from ${current.status} to ${input.status}.`, 409);
+    }
+    if (paymentRequiresTransactionHash(input.status) && !nextHash) {
+      throw new DomainError(`A ${input.status} payment requires a backend-recorded transaction hash.`, 409);
+    }
+    if (input.stellarTxHash !== undefined) {
+      if (current.stellarTxHash && current.stellarTxHash !== input.stellarTxHash) throw new DomainError('A payment transaction hash is immutable.', 409);
+      if (currentRecord.stellar && currentRecord.stellar.txHash !== input.stellarTxHash) throw new DomainError('The stored Stellar transaction hash is immutable.', 409);
+      const other = await this.findPaymentByStellarTxHash(input.stellarTxHash);
+      if (other && other.id !== paymentId) throw new DomainError(`This transaction is already attached to payment ${other.id}.`, 409);
+    }
+    if (input.stellarPreparedHash !== undefined && current.stellarPreparedHash && current.stellarPreparedHash !== input.stellarPreparedHash
+      && !(current.status === 'Pending' && !current.stellarTxHash)) {
+      throw new DomainError('Prepare the payment again instead of replacing its transaction hash.', 409);
+    }
+    try {
+      const record = await this.db.$transaction(async (tx: any) => {
+        const guard: any = { id: paymentId };
+        if (input.expectedStatus !== undefined) guard.status = paymentToDb[input.expectedStatus];
+        if (input.expectedTxHash !== undefined) guard.stellar = { is: expectedHash ? { txHash: expectedHash } : null };
+        const data: any = { status: paymentToDb[input.status] };
+        if (input.stellarPreparedHash !== undefined) data.stellarPreparedHash = input.stellarPreparedHash;
+        const claimed = await tx.payment.updateMany({ where: guard, data });
+        if (claimed.count !== 1) throw new DomainError('This payment changed while it was being processed. Reload before retrying.', 409);
+        const txHash = input.stellarTxHash ?? currentRecord.stellar?.txHash;
+        if (txHash) {
+          const ledger = input.ledger !== undefined ? input.ledger : currentRecord.stellar?.ledger ?? null;
+          await tx.stellarTransaction.upsert({
+            where: { paymentId },
+            update: { txHash, status: paymentToDb[input.status], ledger, network: current.network },
+            create: { paymentId, txHash, status: paymentToDb[input.status], ledger, network: current.network },
+          });
+        } else if (currentRecord.stellar) {
+          await tx.stellarTransaction.update({ where: { paymentId }, data: { status: paymentToDb[input.status], ledger: input.ledger ?? currentRecord.stellar.ledger } });
+        }
+        return tx.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
+      });
+      await this.addAudit(undefined, 'payment.status_changed', `${paymentId} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
+      return paymentFromRecord(record);
+    } catch (error: any) {
+      if (error instanceof DomainError) throw error;
+      if (error?.code === 'P2002') throw new DomainError('This Stellar transaction or payment reference is already attached to another payment.', 409);
+      throw error;
+    }
   }
   async listReviews(providerId: string): Promise<Review[]> {
     const records = await this.db.customerReview.findMany({ where: { providerId }, orderBy: { createdAt: 'desc' } });

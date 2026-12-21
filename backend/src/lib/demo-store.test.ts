@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Keypair } from '@stellar/stellar-sdk';
 import { DemoStore } from './demo-store';
 import { DomainError } from './errors';
 
@@ -67,5 +68,37 @@ describe('PowerCircle marketplace rules', () => {
     expect(payment.stellarTxHash).toBeUndefined();
     const pending = await store.createRequest({ consumer: consumerUser, providerId: 'demo-provider-greengrid', planId: 'demo-plan-greengrid-monthly', state: 'Enugu', city: 'Enugu', address: 'Demo address' });
     await expect(store.createDemoPayment({ consumer: consumerUser, requestId: pending.id })).rejects.toBeInstanceOf(DomainError);
+  });
+
+  it('snapshots the selected plan and makes payment hashes immutable and unique', async () => {
+    const store = new DemoStore();
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: Keypair.random().publicKey() });
+    const input = { consumer: await consumer(store), requestId: 'demo-request-active', source: Keypair.random().publicKey(), amountAsset: '1' };
+    const first = await store.createStellarPayment(input);
+    const second = await store.createStellarPayment(input);
+    expect(first.planId).toBe('demo-plan-greengrid-prepaid');
+    expect(first.planName).toBe('Prepaid energy top-up');
+    const hash = 'a'.repeat(64);
+    await expect(store.updatePayment(first.id, { status: 'Verified', stellarTxHash: hash, expectedStatus: 'Pending', expectedTxHash: null })).rejects.toThrow('Cannot change');
+    await expect(store.updatePayment(first.id, { status: 'Submitted', expectedStatus: 'Pending', expectedTxHash: null })).rejects.toThrow('requires a backend-recorded transaction hash');
+    await store.updatePayment(first.id, { status: 'Submitted', stellarTxHash: hash, expectedStatus: 'Pending', expectedTxHash: null });
+    await expect(store.updatePayment(second.id, { status: 'Submitted', stellarTxHash: hash, expectedStatus: 'Pending', expectedTxHash: null })).rejects.toThrow('already attached');
+    await expect(store.updatePayment(first.id, { status: 'Verified', stellarTxHash: 'b'.repeat(64), expectedStatus: 'Submitted', expectedTxHash: hash })).rejects.toThrow('immutable');
+    const verified = await store.updatePayment(first.id, { status: 'Verified', stellarTxHash: hash, expectedStatus: 'Submitted', expectedTxHash: hash });
+    expect(verified.status).toBe('Verified');
+    await expect(store.updatePayment(first.id, { status: 'Failed', expectedStatus: 'Verified', expectedTxHash: hash })).rejects.toThrow('cannot be changed');
+  });
+
+  it('retains an uncertain transaction as verification pending', async () => {
+    const store = new DemoStore();
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: Keypair.random().publicKey() });
+    const payment = await store.createStellarPayment({ consumer: await consumer(store), requestId: 'demo-request-active', source: Keypair.random().publicKey(), amountAsset: '1' });
+    const hash = 'c'.repeat(64);
+    await store.updatePayment(payment.id, { status: 'Submitted', stellarTxHash: hash, expectedStatus: 'Pending', expectedTxHash: null });
+    const pending = await store.updatePayment(payment.id, { status: 'Verification pending', expectedStatus: 'Submitted', expectedTxHash: hash });
+    expect(pending.status).toBe('Verification pending');
+    expect(pending.stellarTxHash).toBe(hash);
   });
 });

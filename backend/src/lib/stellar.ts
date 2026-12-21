@@ -14,16 +14,20 @@ export const stellarConfig = {
   network,
   horizonUrl,
   passphrase,
-  enabled: network === 'testnet',
+  enabled: network === 'testnet' && passphrase === Networks.TESTNET,
 };
 
 function server() {
-  if (!stellarConfig.enabled) throw new DomainError('Stellar payments are disabled. Configure STELLAR_NETWORK=testnet.', 503);
+  if (!stellarConfig.enabled) throw new DomainError('Stellar payments are disabled. Configure STELLAR_NETWORK=testnet and the Stellar Testnet passphrase.', 503);
   return new Horizon.Server(horizonUrl);
 }
 
+export function isValidStellarAddress(address: string) {
+  try { Keypair.fromPublicKey(address); return true; } catch { return false; }
+}
+
 function validateAddress(address: string, label: string) {
-  try { Keypair.fromPublicKey(address); } catch { throw new DomainError(`${label} is not a valid Stellar public address.`, 400); }
+  if (!isValidStellarAddress(address)) throw new DomainError(`${label} is not a valid Stellar public address.`, 400);
 }
 
 /** Horizon/SDK versions can expose text memos as strings or UTF-8 bytes. */
@@ -33,45 +37,71 @@ export function memoText(value: unknown): string {
   return '';
 }
 
-function amount(value: string): string {
+/** Compare exact seven-decimal values without floating-point rounding. */
+export function normalizeStellarAmount(value: string): string {
   if (!/^\d+(\.\d{1,7})?$/.test(value)) throw new DomainError('Enter a positive Stellar amount with at most seven decimal places.', 400);
   const [whole, fraction = ''] = value.split('.');
   const normalizedWhole = whole.replace(/^0+/, '') || '0';
   const normalizedFraction = fraction.padEnd(7, '0');
   const scaled = BigInt(normalizedWhole + normalizedFraction);
   if (scaled <= 0n || scaled > 9223372036854775807n) throw new DomainError('Enter a positive Stellar amount within the network limit.', 400);
-  // SDK decoding may return 1.0000000 while the form supplied 1. Compare exact
-  // seven-decimal values rather than loosely converting through floating point.
   return `${normalizedWhole}.${normalizedFraction}`;
 }
 
-export async function prepareStellarPayment(payment: Payment) {
+function canonicalAmountMatches(actual: string, expected: string): boolean {
+  try { return normalizeStellarAmount(actual) === normalizeStellarAmount(expected); } catch { return false; }
+}
+
+function validatePaymentRouting(payment: Payment) {
+  if (payment.demo || payment.network !== 'testnet' || payment.asset !== 'XLM') throw new DomainError('This record is not an optional Stellar Testnet XLM payment.', 409);
   if (!payment.stellarSource || !payment.stellarDestination || !payment.stellarMemo) throw new DomainError('Payment is missing Stellar routing details.', 409);
   validateAddress(payment.stellarSource, 'Consumer address');
   validateAddress(payment.stellarDestination, 'Provider address');
-  const horizon = server();
+  if (new TextEncoder().encode(payment.stellarMemo).length > 28) throw new DomainError('The Stellar payment memo must be at most 28 UTF-8 bytes.', 400);
+}
+
+export function stellarTransactionHash(transaction: Transaction): string {
+  return Buffer.from(transaction.hash()).toString('hex');
+}
+
+function validHash(value: string) {
+  if (!/^[a-fA-F0-9]{64}$/.test(value)) throw new DomainError('The Stellar transaction hash is invalid.', 400);
+  return value.toLowerCase();
+}
+
+export async function prepareStellarPayment(payment: Payment, horizon: Horizon.Server = server()) {
+  validatePaymentRouting(payment);
   let account;
-  try { account = await horizon.loadAccount(payment.stellarSource); }
+  try { account = await horizon.loadAccount(payment.stellarSource!); }
   catch { throw new DomainError('The consumer Testnet account could not be loaded. Fund it through Freighter or Friendbot first.', 409); }
-  const transaction = new TransactionBuilder(account, { fee: String(await horizon.fetchBaseFee().catch(() => BASE_FEE)), networkPassphrase: passphrase })
-    .addOperation(Operation.payment({ destination: payment.stellarDestination, asset: Asset.native(), amount: amount(payment.amountAsset) }))
-    .addMemo(Memo.text(payment.stellarMemo))
-    .setTimeout(300)
-    .build();
+  let transaction: Transaction;
+  try {
+    transaction = new TransactionBuilder(account, { fee: String(await horizon.fetchBaseFee().catch(() => BASE_FEE)), networkPassphrase: passphrase })
+      .addOperation(Operation.payment({ destination: payment.stellarDestination!, asset: Asset.native(), amount: normalizeStellarAmount(payment.amountAsset) }))
+      .addMemo(Memo.text(payment.stellarMemo!))
+      .setTimeout(300)
+      .build();
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError('The Stellar transaction could not be prepared. Check the amount, destination and memo.', 400);
+  }
   return {
     paymentId: payment.id,
     unsignedXdr: transaction.toXDR(),
-    network: 'testnet',
+    txHash: stellarTransactionHash(transaction),
+    network: 'testnet' as const,
     networkPassphrase: passphrase,
-    destination: payment.stellarDestination,
+    destination: payment.stellarDestination!,
+    source: payment.stellarSource!,
+    asset: 'XLM' as const,
     amount: payment.amountAsset,
-    memo: payment.stellarMemo,
+    memo: payment.stellarMemo!,
   };
 }
 
-/** Decode and validate the exact payment before any network submission. */
+/** Decode and validate the exact semantic payment before any network submission. */
 export function decodeAndValidateStellarPayment(payment: Payment, signedXdr: string): Transaction {
-  if (!payment.stellarSource || !payment.stellarDestination || !payment.stellarMemo) throw new DomainError('Payment is missing Stellar routing details.', 409);
+  validatePaymentRouting(payment);
   let transaction: ReturnType<typeof TransactionBuilder.fromXDR>;
   try { transaction = TransactionBuilder.fromXDR(signedXdr, passphrase); }
   catch { throw new DomainError('The signed transaction could not be decoded for Testnet.', 400); }
@@ -79,25 +109,135 @@ export function decodeAndValidateStellarPayment(payment: Payment, signedXdr: str
   if (!('source' in transaction) || !('memo' in transaction)) throw new DomainError('Fee-bump transactions are not supported for this payment flow.', 400);
   const operation = transaction.operations[0];
   if (transaction.source !== payment.stellarSource || transaction.operations.length !== 1 || !operation || operation.type !== 'payment') throw new DomainError('Signed transaction does not match the requested payment.', 400);
-  if (operation.destination !== payment.stellarDestination || operation.asset?.isNative() !== true || amount(operation.amount) !== amount(payment.amountAsset)) throw new DomainError('Signed transaction amount, asset or destination does not match.', 400);
+  const paymentOperation = operation as typeof operation & { source?: string };
+  if (paymentOperation.source && paymentOperation.source !== payment.stellarSource) throw new DomainError('Signed transaction operation source does not match.', 400);
+  if (operation.destination !== payment.stellarDestination || operation.asset?.isNative() !== true || normalizeStellarAmount(operation.amount) !== normalizeStellarAmount(payment.amountAsset)) throw new DomainError('Signed transaction amount, asset or destination does not match.', 400);
   if (transaction.memo?.type !== 'text' || memoText(transaction.memo.value) !== payment.stellarMemo) throw new DomainError('Signed transaction memo does not match the payment reference.', 400);
   return transaction;
 }
 
-export async function submitAndVerifyStellarPayment(payment: Payment, signedXdr: string) {
-  if (payment.status === 'Verified' && payment.stellarTxHash) return { txHash: payment.stellarTxHash, ledger: payment.ledger };
+export interface StellarPaymentOutcome {
+  status: 'Verified' | 'Failed' | 'Verification pending';
+  txHash: string;
+  ledger?: number;
+  message: string;
+}
+
+interface HorizonTransactionLike {
+  hash: string;
+  successful: boolean;
+  source_account: string;
+  memo?: unknown;
+  memo_bytes?: unknown;
+  ledger?: number | string;
+}
+
+interface HorizonOperationLike {
+  type: string;
+  from?: string;
+  to?: string;
+  amount?: string;
+  asset_type?: string;
+  asset_code?: string;
+  asset_issuer?: string;
+}
+
+interface Inspection extends StellarPaymentOutcome {
+  found: boolean;
+  canSubmit: boolean;
+}
+
+function isNotFound(error: unknown) {
+  const candidate = error as { response?: { status?: number }; status?: number; statusCode?: number };
+  return candidate?.response?.status === 404 || candidate?.status === 404 || candidate?.statusCode === 404;
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : 'Horizon could not be reached.';
+}
+
+function horizonMemo(record: HorizonTransactionLike): string {
+  if (record.memo !== undefined && record.memo !== null) return memoText(record.memo);
+  if (typeof record.memo_bytes === 'string') {
+    try { return new TextDecoder().decode(Buffer.from(record.memo_bytes, 'base64')); } catch { return ''; }
+  }
+  return '';
+}
+
+function pending(txHash: string, message: string): Inspection {
+  return { status: 'Verification pending', txHash, message, found: false, canSubmit: true };
+}
+
+/** Fetch canonical Horizon evidence; never use a Freighter result as proof. */
+async function inspectCanonical(payment: Payment, txHash: string, horizon: Horizon.Server): Promise<Inspection> {
+  const hash = validHash(txHash);
+  let record: HorizonTransactionLike;
+  try {
+    record = await horizon.transactions().transaction(hash).call() as unknown as HorizonTransactionLike;
+  } catch (error) {
+    if (isNotFound(error)) return pending(hash, 'Horizon has no canonical transaction for this hash yet. The submission outcome is still unknown.');
+    return { ...pending(hash, `Horizon could not confirm this transaction: ${errorMessage(error)}`), canSubmit: false };
+  }
+  if (record.hash !== hash) throw new DomainError('Horizon returned a different transaction hash.', 502);
+  if (record.source_account !== payment.stellarSource || horizonMemo(record) !== payment.stellarMemo) throw new DomainError('Canonical Horizon transaction source or memo does not match this payment.', 502);
+  const ledger = Number(record.ledger);
+  const ledgerValid = Number.isSafeInteger(ledger) && ledger > 0;
+  if (record.successful === false) return { status: 'Failed', txHash: hash, ledger: ledgerValid ? ledger : undefined, message: 'Horizon confirms that this transaction failed on Stellar Testnet.', found: true, canSubmit: false };
+  if (record.successful !== true || !ledgerValid) return { ...pending(hash, 'Horizon has not supplied a successful transaction and ledger yet.'), found: true, canSubmit: false };
+
+  let operations: HorizonOperationLike[];
+  try {
+    const page = await horizon.operations().forTransaction(hash).limit(10).call();
+    operations = page.records as unknown as HorizonOperationLike[];
+  } catch (error) {
+    return { ...pending(hash, `The transaction exists, but its payment operation could not be verified: ${errorMessage(error)}`), found: true, canSubmit: false };
+  }
+  if (operations.length !== 1) throw new DomainError('Canonical Horizon transaction does not contain exactly one payment operation.', 502);
+  const operation = operations[0];
+  if (!operation || operation.type !== 'payment' || operation.from !== payment.stellarSource || operation.to !== payment.stellarDestination
+    || operation.asset_type !== 'native' || operation.asset_code || operation.asset_issuer
+    || !operation.amount || !canonicalAmountMatches(operation.amount, payment.amountAsset)) {
+    throw new DomainError('Canonical Horizon payment destination, source, asset or amount does not match this payment.', 502);
+  }
+  return { status: 'Verified', txHash: hash, ledger, message: 'Canonical Horizon transaction and payment operation verified on Stellar Testnet.', found: true, canSubmit: false };
+}
+
+function publicOutcome(outcome: Inspection): StellarPaymentOutcome {
+  return { status: outcome.status, txHash: outcome.txHash, ledger: outcome.ledger, message: outcome.message };
+}
+
+/** Reconcile only the hash stored by the backend, never a frontend-supplied hash. */
+export async function reconcileStellarPayment(payment: Payment, horizon: Horizon.Server = server()): Promise<StellarPaymentOutcome> {
+  validatePaymentRouting(payment);
+  if (!payment.stellarTxHash) throw new DomainError('This payment has no backend-recorded transaction hash to reconcile.', 409);
+  const txHash = validHash(payment.stellarTxHash);
+  if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('The stored prepared and submitted transaction hashes do not match.', 409);
+  return publicOutcome(await inspectCanonical(payment, txHash, horizon));
+}
+
+/**
+ * Submit the exact validated envelope if it is absent, then independently inspect
+ * Horizon. Repeating the same signed envelope is safe; a different hash is not.
+ */
+export async function submitAndVerifyStellarPayment(payment: Payment, signedXdr: string, horizon: Horizon.Server = server()): Promise<StellarPaymentOutcome> {
   const transaction = decodeAndValidateStellarPayment(payment, signedXdr);
-  const horizon = server();
+  if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with Freighter before submission.', 400);
+  const txHash = stellarTransactionHash(transaction);
+  if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('Signed transaction is not the exact transaction prepared by the backend.', 409);
+  if (payment.stellarTxHash && payment.stellarTxHash !== txHash) throw new DomainError('Signed transaction hash does not match the backend-recorded hash.', 409);
+  if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be submitted again.', 409);
+
+  const before = await inspectCanonical(payment, txHash, horizon);
+  if (before.found || !before.canSubmit) return publicOutcome(before);
   try {
     const submitted = await horizon.submitTransaction(transaction);
-    // Fetch the canonical transaction rather than trusting the submission response alone.
-    const record = await horizon.transactions().transaction(submitted.hash).call();
-    if (record.successful !== true || record.hash !== submitted.hash) throw new DomainError('Stellar did not confirm a successful matching transaction.', 502);
-    if (record.source_account !== payment.stellarSource || record.memo !== payment.stellarMemo) throw new DomainError('Verified transaction does not match the payment reference.', 502);
-    return { txHash: submitted.hash, ledger: Number(record.ledger ?? submitted.ledger) };
+    if (submitted.hash !== txHash) throw new DomainError('Horizon submission returned a different transaction hash.', 502);
   } catch (error) {
-    if (error instanceof DomainError) throw error;
-    const message = error instanceof Error ? error.message : 'Stellar payment could not be verified.';
-    throw new DomainError(`Stellar payment was not verified: ${message}`, 502);
+    // A timeout or rejection can be followed by a successful submission. Always
+    // inspect the canonical hash before deciding whether it is safe to retry.
+    const after = await inspectCanonical(payment, txHash, horizon);
+    if (after.found || !after.canSubmit) return publicOutcome(after);
+    return publicOutcome(pending(txHash, `Stellar submission was not confirmed: ${errorMessage(error)}. No verified payment was recorded.`));
   }
+  return publicOutcome(await inspectCanonical(payment, txHash, horizon));
 }

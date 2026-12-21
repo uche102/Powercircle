@@ -3,9 +3,13 @@ import { z } from 'zod';
 import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
-import { prepareStellarPayment, submitAndVerifyStellarPayment, stellarConfig } from '../lib/stellar.js';
+import {
+  decodeAndValidateStellarPayment, prepareStellarPayment, reconcileStellarPayment,
+  stellarConfig, stellarTransactionHash, submitAndVerifyStellarPayment,
+  type StellarPaymentOutcome,
+} from '../lib/stellar.js';
 import { requireAuth, requireRole, signSession, type AuthRequest } from '../middleware/auth.js';
-import type { Store, User } from '../types.js';
+import type { Payment, Store, User } from '../types.js';
 import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
@@ -13,6 +17,14 @@ import {
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
+const explorerUrl = (txHash: string) => `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+
+function stellarPayload(payment: Payment, outcome: StellarPaymentOutcome) {
+  return {
+    payment, txHash: outcome.txHash, verification: outcome.status, message: outcome.message,
+    explorerUrl: outcome.status === 'Verification pending' ? undefined : explorerUrl(outcome.txHash),
+  };
+}
 
 async function adminOverview(store: Store, admin: User) {
   const [providers, users, requests, subscriptions, payments, complaints, audit, verificationRecords] = await Promise.all([
@@ -35,6 +47,14 @@ export function createApiRouter(store: Store): Router {
   const router = Router();
   const authRouter = Router();
   authRouter.use(requireAuth(store));
+  // Serialize chain operations for a payment within this API process. Database
+  // guards and unique hashes provide the second line of defence across workers.
+  const activePaymentOperations = new Set<string>();
+  async function withPaymentLock<T>(paymentId: string, operation: () => Promise<T>): Promise<T> {
+    if (activePaymentOperations.has(paymentId)) throw new DomainError('This payment is already being processed. Check its status before retrying.', 409);
+    activePaymentOperations.add(paymentId);
+    try { return await operation(); } finally { activePaymentOperations.delete(paymentId); }
+  }
 
   router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl } }));
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
@@ -118,39 +138,113 @@ export function createApiRouter(store: Store): Router {
   }));
   authRouter.post('/payments/stellar/prepare', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarPrepareSchema, req.body);
-    let payment;
-    let created = false;
+    const ownedPayments = await store.listPayments(userOf(req));
+    let payment: Payment;
     if (input.paymentId) {
-      payment = (await store.listPayments(userOf(req))).find((item) => item.id === input.paymentId);
-      if (!payment) throw new DomainError('Payment not found.', 404);
-      if (payment.demo || payment.status !== 'Pending' || payment.stellarSource !== input.source || payment.amountAsset !== input.amountAsset) throw new DomainError('Payment details do not match this preparation or are no longer pending.', 409);
+      const found = ownedPayments.find((item) => item.id === input.paymentId);
+      if (!found) throw new DomainError('Payment not found.', 404);
+      payment = found;
     } else {
-      payment = await store.createStellarPayment({ consumer: userOf(req), requestId: input.requestId, source: input.source, amountAsset: input.amountAsset });
-      created = true;
+      // Reuse an unchanged pending preparation. This makes retries idempotent
+      // without preventing a new payment after a confirmed failed attempt.
+      payment = ownedPayments.find((item) => !item.demo && item.status === 'Pending' && !item.stellarTxHash
+        && item.requestId === input.requestId && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
+        ?? await store.createStellarPayment({ consumer: userOf(req), requestId: input.requestId, source: input.source, amountAsset: input.amountAsset });
     }
-    try {
-      const prepared = await prepareStellarPayment(payment);
-      res.json({ ...prepared, payment });
-    } catch (error) {
-      if (created || payment.status === 'Pending') await store.updatePayment(payment.id, { status: 'Failed' });
-      throw error;
+    if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || payment.requestId !== input.requestId
+      || payment.stellarSource !== input.source || payment.amountAsset !== input.amountAsset) {
+      throw new DomainError('Payment details do not match this preparation or are no longer pending.', 409);
     }
+    // Preparation failures do not create a chain failure. The record remains
+    // Pending and can be prepared again with the same routing details.
+    const prepared = await prepareStellarPayment(payment);
+    const updated = await store.updatePayment(payment.id, {
+      status: 'Pending', stellarPreparedHash: prepared.txHash,
+      expectedStatus: 'Pending', expectedTxHash: null,
+    });
+    res.json({ ...prepared, payment: updated });
   }));
   authRouter.post('/payments/:id/stellar/submit', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarSubmitSchema, req.body);
-    const payment = (await store.listPayments(userOf(req))).find((item) => item.id === req.params.id);
-    if (!payment) throw new DomainError('Payment not found.', 404);
-    if (payment.demo) throw new DomainError('Demo payment records cannot be submitted to Stellar.', 400);
-    if (payment.status === 'Verified' && payment.stellarTxHash) return res.json({ payment, txHash: payment.stellarTxHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${payment.stellarTxHash}` });
-    await store.updatePayment(payment.id, { status: 'Submitted' });
-    try {
-      const result = await submitAndVerifyStellarPayment({ ...payment, status: 'Submitted' }, input.signedXdr);
-      const updated = await store.updatePayment(payment.id, { status: 'Verified', ...result });
-      res.json({ payment: updated, txHash: result.txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${result.txHash}` });
-    } catch (error) {
-      await store.updatePayment(payment.id, { status: 'Failed' });
-      throw error;
-    }
+    const initial = (await store.listPayments(userOf(req))).find((item) => item.id === req.params.id);
+    if (!initial) throw new DomainError('Payment not found.', 404);
+    if (initial.demo) throw new DomainError('Demo payment records cannot be submitted to Stellar.', 400);
+    return withPaymentLock(initial.id, async () => {
+      const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
+      const transaction = decodeAndValidateStellarPayment(payment, input.signedXdr);
+      if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with Freighter before submission.', 400);
+      const txHash = stellarTransactionHash(transaction);
+      if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('Signed transaction is not the exact transaction prepared by the backend.', 409);
+      if (payment.stellarTxHash && payment.stellarTxHash !== txHash) throw new DomainError('Signed transaction hash does not match the backend-recorded hash.', 409);
+      const duplicate = await store.findPaymentByStellarTxHash(txHash);
+      if (duplicate && duplicate.id !== payment.id) throw new DomainError(`This transaction is already attached to payment ${duplicate.id}.`, 409);
+      if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be submitted again.', 409);
+
+      // Even an already-terminal record is checked against Horizon again. A
+      // Freighter signing response or an early return is never proof of success.
+      if (payment.status === 'Verified' || payment.status === 'Failed') {
+        if (!payment.stellarTxHash) throw new DomainError('This terminal payment has no transaction hash to verify.', 409);
+        const outcome = await reconcileStellarPayment(payment);
+        if (outcome.status === 'Verification pending') {
+          return res.json({ payment, txHash: payment.stellarTxHash, verification: payment.status, explorerUrl: explorerUrl(payment.stellarTxHash), message: `The existing ${payment.status} record was retained because a fresh Horizon check is unavailable.` });
+        }
+        if (outcome.status !== payment.status) throw new DomainError('Canonical Horizon evidence conflicts with the stored terminal payment state. Manual review is required.', 409);
+        const updated = await store.updatePayment(payment.id, { status: payment.status, stellarTxHash: txHash, ledger: outcome.ledger, expectedStatus: payment.status, expectedTxHash: txHash });
+        return res.json(stellarPayload(updated, outcome));
+      }
+
+      if (!payment.stellarPreparedHash || payment.stellarPreparedHash !== txHash) throw new DomainError('Prepare this payment again so the backend can issue the exact transaction to sign.', 409);
+      const claimed = await store.updatePayment(payment.id, {
+        status: 'Submitted', stellarTxHash: txHash,
+        expectedStatus: payment.status, expectedTxHash: payment.stellarTxHash ?? null,
+      });
+      let outcome: StellarPaymentOutcome;
+      try {
+        outcome = await submitAndVerifyStellarPayment(claimed, input.signedXdr);
+      } catch (error) {
+        // The hash is known, but the network outcome is not. Keep it pending for
+        // reconciliation rather than incorrectly marking the payment failed.
+        await store.updatePayment(payment.id, { status: 'Verification pending', expectedStatus: 'Submitted', expectedTxHash: txHash }).catch(() => undefined);
+        throw error;
+      }
+      if (outcome.status === 'Verification pending') {
+        const updated = await store.updatePayment(payment.id, { status: 'Verification pending', stellarTxHash: txHash, expectedStatus: 'Submitted', expectedTxHash: txHash });
+        return res.status(202).json(stellarPayload(updated, outcome));
+      }
+      const updated = await store.updatePayment(payment.id, {
+        status: outcome.status, stellarTxHash: outcome.txHash, ledger: outcome.ledger,
+        expectedStatus: 'Submitted', expectedTxHash: txHash,
+      });
+      return res.json(stellarPayload(updated, outcome));
+    });
+  }));
+
+  authRouter.post('/payments/:id/stellar/reconcile', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const initial = (await store.listPayments(userOf(req))).find((item) => item.id === req.params.id);
+    if (!initial) throw new DomainError('Payment not found.', 404);
+    if (initial.demo) throw new DomainError('Demo payment records cannot be reconciled with Stellar.', 400);
+    return withPaymentLock(initial.id, async () => {
+      const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
+      if (!payment.stellarTxHash) throw new DomainError('This payment has no backend-recorded transaction hash to reconcile.', 409);
+      if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be reconciled as a new submission.', 409);
+      const txHash = payment.stellarTxHash;
+      const outcome = await reconcileStellarPayment(payment);
+      if (outcome.status === 'Verification pending') {
+        if (payment.status === 'Verified' || payment.status === 'Failed') {
+          return res.json({ payment, txHash, verification: payment.status, explorerUrl: explorerUrl(txHash), message: `The existing ${payment.status} record was retained because a fresh Horizon check is unavailable.` });
+        }
+        const updated = await store.updatePayment(payment.id, { status: 'Verification pending', expectedStatus: payment.status, expectedTxHash: txHash });
+        return res.status(202).json(stellarPayload(updated, outcome));
+      }
+      if ((payment.status === 'Verified' || payment.status === 'Failed') && outcome.status !== payment.status) {
+        throw new DomainError('Canonical Horizon evidence conflicts with the stored terminal payment state. Manual review is required.', 409);
+      }
+      const updated = await store.updatePayment(payment.id, {
+        status: outcome.status, stellarTxHash: txHash, ledger: outcome.ledger,
+        expectedStatus: payment.status, expectedTxHash: txHash,
+      });
+      return res.json(stellarPayload(updated, outcome));
+    });
   }));
   authRouter.post('/providers/:id/reviews', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(reviewSchema, req.body);

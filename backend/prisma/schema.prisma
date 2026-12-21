@@ -57,6 +57,7 @@ enum SubscriptionStatus {
 enum PaymentStatus {
   PENDING
   SUBMITTED
+  VERIFICATION_PENDING
   VERIFIED
   FAILED
   REFUNDED
@@ -160,6 +161,7 @@ model PricingPlan {
   description String
   requests    ConnectionRequest[]
   subscriptions Subscription[]
+  payments    Payment[]
 }
 
 model VerificationRecord {
@@ -213,6 +215,8 @@ model Payment {
   id             String            @id @default(cuid())
   requestId      String
   request        ConnectionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  planId         String?
+  plan           PricingPlan?      @relation(fields: [planId], references: [id])
   consumerId     String
   consumer       ConsumerProfile   @relation(fields: [consumerId], references: [id])
   providerId     String
@@ -223,9 +227,11 @@ model Payment {
   status         PaymentStatus     @default(PENDING)
   network        String            @default("demo")
   demo           Boolean           @default(true)
+  planName           String?
   stellarSource      String?
   stellarDestination String?
-  stellarMemo        String?
+  stellarMemo        String?           @unique
+  stellarPreparedHash String?          @unique
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   stellar        StellarTransaction?
