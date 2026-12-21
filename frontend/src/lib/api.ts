@@ -29,7 +29,7 @@ export function formatDate(value: string): string {
 }
 export function statusTone(status: string): string {
   if (['Verified', 'Verified (platform)', 'Active', 'Accepted', 'Resolved'].includes(status)) return 'bg-emerald-100 text-emerald-800';
-  if (['Pending', 'Pending verification', 'Demo recorded', 'Investigating', 'Submitted'].includes(status)) return 'bg-amber-100 text-amber-800';
+  if (['Pending', 'Pending verification', 'Demo recorded', 'Investigating', 'Submitted', 'Verification pending'].includes(status)) return 'bg-amber-100 text-amber-800';
   if (['Rejected', 'Failed', 'Suspended', 'Cancelled'].includes(status)) return 'bg-red-100 text-red-700';
   return 'bg-slate-100 text-slate-700';
 }

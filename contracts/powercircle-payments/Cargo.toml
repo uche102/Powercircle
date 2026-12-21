@@ -2,11 +2,12 @@
 name = "powercircle-payments"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.91.0"
 license = "Apache-2.0"
 description = "PowerCircle purchase-request and payment-reference Soroban contract"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["lib", "cdylib"]
 
 [dependencies]
 soroban-sdk = "30.1.0"
@@ -18,6 +19,7 @@ soroban-sdk = { version = "30.1.0", features = ["testutils"] }
 opt-level = "z"
 overflow-checks = true
 debug = 0
+debug-assertions = false
 strip = "symbols"
 panic = "abort"
 codegen-units = 1
