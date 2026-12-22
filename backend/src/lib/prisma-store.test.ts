@@ -6,6 +6,25 @@ import type { ProviderInput } from '../types';
 const createdAt = new Date('2026-12-21T00:00:00.000Z');
 
 describe('PrismaStore authentication schema compatibility', () => {
+  it('returns a consumer registration from stable columns without a broad post-create provider include', async () => {
+    const findUnique = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'consumer-1', name: 'Consumer', email: 'consumer@example.com', role: 'CONSUMER', createdAt,
+        consumerProfile: { state: 'Lagos', city: 'Ikeja' }, providerProfile: null,
+      });
+    const store = new PrismaStore({
+      user: { findUnique, create: vi.fn().mockResolvedValue({ id: 'consumer-1', email: 'consumer@example.com' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const created = await store.createUser({
+      name: 'Consumer', email: 'consumer@example.com', passwordHash: 'scrypt:test', role: 'consumer', state: 'Lagos', city: 'Ikeja',
+    });
+    expect(created).toMatchObject({ id: 'consumer-1', email: 'consumer@example.com', state: 'Lagos', city: 'Ikeja' });
+    expect(findUnique.mock.calls[1][0].select.providerProfile).toEqual({ select: { id: true } });
+    expect(findUnique.mock.calls[1][0].include).toBeUndefined();
+  });
+
   it('selects only stable identity and profile fields rather than all migrated provider columns', async () => {
     const findUnique = vi.fn().mockResolvedValue({
       id: 'consumer-1', name: 'Consumer', email: 'consumer@example.com', passwordHash: 'scrypt:hash',

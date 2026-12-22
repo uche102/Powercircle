@@ -246,7 +246,11 @@ export class PrismaStore implements Store {
     }
     // Fetch relations after the nested write; Prisma otherwise runs those reads
     // concurrently on one connection inside its implicit transaction.
-    const created = await this.db.user.findUnique({ where: { id: record.id }, include: { consumerProfile: true, providerProfile: true } });
+    // Keep this post-create lookup on the same stable field set used by auth.
+    // A broad providerProfile include can fail against databases that have not
+    // yet applied the additive provider-evidence migration, after the account
+    // row has already been committed.
+    const created = await this.db.user.findUnique({ where: { id: record.id }, select: authUserWithoutPasswordSelect });
     await this.addAudit(userFromRecord(created), 'account.registered', `${input.role} account ${record.email}`);
     return userFromRecord(created);
   }
