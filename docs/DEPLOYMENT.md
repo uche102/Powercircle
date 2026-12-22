@@ -103,8 +103,9 @@
   PowerCircle's shared demonstration wallet. No real electricity provider
   receives these funds.” These are not provider receipts, subscriptions,
   electricity delivery or NGN settlement.
-- No production migration, data write, deploy, merge, or real wallet transaction
-  is authorized or claimed by this change. VARIAL use still requires the
+- No production migration, data write, production deploy, merge, or real wallet
+  transaction is authorized or claimed by this change. Vercel may create an
+  automatic PR preview deployment; it is not a production deployment. VARIAL use still requires the
   consumer to connect and fund a Testnet wallet, review the backend-prepared
   transaction, approve signing in VARIAL, then submit and wait for canonical
   Horizon verification. Signing alone does not establish success.
@@ -156,7 +157,7 @@ contains them.
 | `STELLAR_NETWORK` | For Testnet payments | `testnet` |
 | `STELLAR_HORIZON_URL` | For Testnet payments | `https://horizon-testnet.stellar.org` |
 | `STELLAR_NETWORK_PASSPHRASE` | For Testnet payments | `Test SDF Network ; September 2015` |
-| `STELLAR_TESTNET_DEMO_RECEIVER` | For shared-recipient demonstrations | `GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2` — backend validates the exact configured public key and only enables this route on Testnet. No secret key is needed or accepted. |
+| `STELLAR_TESTNET_DEMO_RECEIVER` | Optional (defaults to the exact address shown) | `GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2` — if set, the backend requires this exact valid public key and only enables the route on Testnet. No secret key is needed or accepted. |
 | `NGN_PER_XLM` | For the quotation demonstration | `1500.00` — demonstration rate only, not a live exchange or redemption guarantee. |
 | `NGN_QUOTE_TTL_MS` | Optional quotation setting | `300000` (five minutes; valid range is positive and at most one day). |
 | `DEMO_NGN_PER_XLM` | Optional legacy fallback | Same demonstration rate as `NGN_PER_XLM` only if the legacy fallback is needed; `NGN_PER_XLM` takes precedence. |
