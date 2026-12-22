@@ -104,6 +104,11 @@ export interface ConnectionRequest {
   city: string;
   address: string;
   status: RequestStatus;
+  /** Current provider/payment prerequisites, supplied by the API when available. */
+  providerAvailable?: boolean;
+  providerVerification?: VerificationStatus;
+  providerHasConfirmedPrice?: boolean;
+  providerStellarConfigured?: boolean;
   createdAt: string;
   updatedAt: string;
   note?: string;
@@ -220,6 +225,8 @@ export interface VerificationRecord {
   note: string;
   documents: unknown;
   reviewer?: string;
+  /** Fictional platform demo history, not regulatory or independent verification. */
+  demo: boolean;
   createdAt: string;
 }
 

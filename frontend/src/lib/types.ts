@@ -45,6 +45,10 @@ export interface ConnectionRequest {
   id: string; consumerId: string; consumerName: string; providerId: string; providerName: string;
   planId: string; planName: string; state: string; city: string; address: string;
   status: RequestStatus; createdAt: string; updatedAt: string; note?: string;
+  providerAvailable?: boolean;
+  providerVerification?: VerificationStatus;
+  providerHasConfirmedPrice?: boolean;
+  providerStellarConfigured?: boolean;
 }
 export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
 export interface PaymentQuote {
@@ -68,7 +72,7 @@ export interface Payment {
 export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }
 export interface Complaint { id: string; reporter: string; target: string; category: string; details: string; status: 'Open' | 'Investigating' | 'Resolved'; createdAt: string; }
 export interface AuditEntry { id: string; actor: string; action: string; detail: string; createdAt: string; }
-export interface VerificationRecord { id: string; providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer?: string; createdAt: string; }
+export interface VerificationRecord { id: string; providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer?: string; demo: boolean; createdAt: string; }
 export interface NigerianLocation { state: string; cities: string[]; }
 export interface DashboardData {
   user: User; provider?: Provider; requests: ConnectionRequest[]; subscriptions: Subscription[]; payments: Payment[];

@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod';
 import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
+import { assertConfirmedPlanPrice, assertProviderPaymentEligibility } from '../lib/payment.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
   decodeAndValidateStellarPayment, isValidStellarAddress, prepareStellarPayment, reconcileStellarPayment,
@@ -13,7 +14,7 @@ import {
 } from '../lib/quotes.js';
 import { formatStellarUnits, normalizeStellarAmount } from '../lib/xlm.js';
 import { requireAuth, requireRole, signSession, type AuthRequest } from '../middleware/auth.js';
-import type { Payment, PaymentQuote, PaymentUpdate, SorobanPaymentStatus, Store, User } from '../types.js';
+import type { Payment, PaymentQuote, PaymentUpdate, Provider, SorobanPaymentStatus, Store, User } from '../types.js';
 import {
   prepareSorobanPaymentReference, reconcileSorobanPayment, sorobanConfigStatus,
   submitSorobanSignedInvocation, type PreparedSorobanPaymentReference, type SorobanOperationOutcome,
@@ -28,6 +29,7 @@ import {
 
 const userOf = (req: Request) => (req as AuthRequest).user;
 const explorerUrl = (txHash: string) => `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+const containsDemoProviders = (providers: Provider[]) => providers.some((provider) => provider.demo);
 
 function stellarPayload(payment: Payment, outcome: StellarPaymentOutcome) {
   return {
@@ -80,12 +82,16 @@ export function createApiRouter(store: Store): Router {
       throw new DomainError('The quote does not match an accepted/active request and its selected plan.', 409);
     }
     const provider = await store.getProvider(quote.providerId);
-    if (!provider?.stellarPublicKey || !isValidStellarAddress(provider.stellarPublicKey)
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    assertProviderPaymentEligibility(provider);
+    if (!provider.stellarPublicKey || !isValidStellarAddress(provider.stellarPublicKey)
       || provider.stellarPublicKey !== quote.destination) {
       throw new DomainError('The provider destination changed or is invalid. Request a new quote.', 409);
     }
     const plan = provider.plans.find((item) => item.id === quote.planId);
-    if (!plan || plan.priceNGN !== quote.amountNGN || plan.name !== quote.planName || request.planName !== quote.planName) {
+    if (!plan) throw new DomainError('The selected plan is no longer available. Request a new quote.', 409);
+    assertConfirmedPlanPrice(plan);
+    if (plan.priceNGN !== quote.amountNGN || plan.name !== quote.planName || request.planName !== quote.planName) {
       throw new DomainError('The selected plan or its price changed after quotation. Request a new quote.', 409);
     }
   };
@@ -175,7 +181,7 @@ export function createApiRouter(store: Store): Router {
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
   router.get('/marketplace/stats', asyncHandler(async (_req, res) => {
     const providers = await store.listProviders();
-    res.json({ providers: providers.length, locations: new Set(providers.flatMap((provider) => provider.serviceAreas.map((area) => area.state))).size, verified: providers.filter((provider) => provider.verification === 'Verified (platform)').length, demo: store.mode === 'demo' });
+    res.json({ providers: providers.length, locations: new Set(providers.flatMap((provider) => provider.serviceAreas.map((area) => area.state))).size, verified: providers.filter((provider) => provider.verification === 'Verified (platform)').length, demo: store.mode === 'demo' || containsDemoProviders(providers) });
   }));
   router.get('/providers', asyncHandler(async (req, res) => {
     const providers = await store.listProviders({
@@ -186,7 +192,7 @@ export function createApiRouter(store: Store): Router {
       customer: typeof req.query.customer === 'string' ? req.query.customer : undefined,
       billing: typeof req.query.billing === 'string' ? req.query.billing : undefined,
     });
-    res.json({ providers, demo: store.mode === 'demo' });
+    res.json({ providers, demo: store.mode === 'demo' || containsDemoProviders(providers) });
   }));
   router.get('/providers/:id', asyncHandler(async (req, res) => {
     const provider = await store.getProvider(req.params.id);
@@ -271,6 +277,7 @@ export function createApiRouter(store: Store): Router {
     if (direct) {
       directProvider = await store.getProvider(providerId!);
       if (!directProvider) throw new DomainError('Provider not found.', 404);
+      assertProviderPaymentEligibility(directProvider, true);
       if (!directProvider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
       if (!isValidStellarAddress(directProvider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
       if (input.paymentId) {
@@ -371,6 +378,11 @@ export function createApiRouter(store: Store): Router {
       // verifiable after quote expiry or a provider-profile rotation. Legacy
       // unquoted terminal/submitted history is retained as well.
       const existingSubmission = payment.status !== 'Pending' && Boolean(payment.stellarTxHash);
+      if (!existingSubmission && payment.paymentType === 'direct') {
+        const provider = await store.getProvider(payment.providerId);
+        if (!provider) throw new DomainError('Provider not found.', 404);
+        assertProviderPaymentEligibility(provider, true);
+      }
       const needsQuoteValidation = payment.paymentType !== 'direct'
         && (!existingSubmission || Boolean(payment.stellarQuoteId) || Boolean(input.quoteId));
       if (needsQuoteValidation) {

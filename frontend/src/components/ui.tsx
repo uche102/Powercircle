@@ -14,6 +14,26 @@ export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge ${statusTone(status)}`}>{status}</span>;
 }
 
+export function DemoProviderBadge() {
+  return <span className="badge bg-amber-100 text-amber-800">Demo Provider</span>;
+}
+
+export function NotOnboardedBadge() {
+  return <span className="badge bg-slate-200 text-slate-700">Not yet onboarded</span>;
+}
+
+export function NotVerifiedBadge() {
+  return <span className="badge bg-slate-200 text-slate-700">Not verified by PowerCircle</span>;
+}
+
+export function VerificationRecordBadge({ demo }: { demo: boolean }) {
+  return <span className={`badge ${demo ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'}`}>{demo ? 'Demo verification record' : 'Platform review record'}</span>;
+}
+
+export function ReviewDemoLabel({ demo }: { demo: boolean }) {
+  return <span>{demo ? 'Fictional demo review — not a verified customer review' : 'Consumer review'}</span>;
+}
+
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return <div className="flex min-h-48 items-center justify-center gap-3 text-sm text-slate-500" role="status"><span className="h-5 w-5 animate-spin rounded-full border-2 border-forest-700 border-t-transparent" />{label}</div>;
 }
@@ -29,8 +49,8 @@ export function PageHeader({ eyebrow, title, description, actions }: { eyebrow?:
 export function StatCard({ label, value, detail }: { label: string; value: string | number; detail?: string }) {
   return <div className="card p-5"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p><p className="mt-2 text-3xl font-extrabold text-forest-800">{value}</p>{detail && <p className="mt-1 text-xs text-slate-400">{detail}</p>}</div>;
 }
-export function DemoNotice({ children = 'Demonstration data only. Providers, reviews and availability are fictional; no electricity delivery is claimed.' }: { children?: ReactNode }) {
-  return <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900"><strong className="font-bold">Demo mode:</strong> {children}</div>;
+export function DemoNotice({ children = 'Demonstration records are labeled individually. Demo verification is not regulatory licensing or independent verification; no electricity delivery is claimed.' }: { children?: ReactNode }) {
+  return <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900"><strong className="font-bold">Demo & verification notice:</strong> {children}</div>;
 }
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex items-center justify-between"><h2 className="text-xl font-bold text-forest-900">{title}</h2><button className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" onClick={onClose} aria-label="Close">✕</button></div>{children}</div></div>;

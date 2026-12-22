@@ -1,5 +1,8 @@
 import type { Plan, Provider, ProviderCategory, Review, Service, ServiceArea } from '../types.js';
 
+// Zero-database demonstration fixture only. Real company listings in
+// PostgreSQL/Supabase are maintained separately and never seeded from this file.
+
 export interface NigerianLocation { state: string; cities: string[]; }
 
 export const NIGERIAN_LOCATIONS: NigerianLocation[] = [

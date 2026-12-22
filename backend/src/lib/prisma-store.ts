@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { isDemoProviderRecord, isDemoReviewRecord, isDemoVerificationRecord } from './demo-records.js';
 import { DomainError } from './errors.js';
-import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
+import {
+  assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
+} from './payment.js';
 import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
@@ -54,7 +57,7 @@ function providerFromRecord(record: any): Provider {
     commercial: service.commercial, available: service.available, requirements: jsonArray(service.requirements),
     plans: (service.plans ?? []).map(planFromRecord),
   }));
-  const reviews: Review[] = (record.reviews ?? []).map((review: any) => ({ id: review.id, providerId: review.providerId, author: review.author, rating: review.rating, comment: review.comment, createdAt: iso(review.createdAt), demo: review.demo }));
+  const reviews: Review[] = (record.reviews ?? []).map((review: any) => ({ id: review.id, providerId: review.providerId, author: review.author, rating: review.rating, comment: review.comment, createdAt: iso(review.createdAt), demo: isDemoReviewRecord(review) }));
   const plans = services.flatMap((service) => service.plans);
   return {
     id: record.id, userId: record.userId, name: record.name, description: record.description,
@@ -64,7 +67,7 @@ function providerFromRecord(record: any): Provider {
     requirements: [...new Set(services.flatMap((service) => service.requirements))], residential: record.residential,
     commercial: record.commercial, available: record.available, stellarPublicKey: record.stellarPublicKey ?? undefined,
     rating: reviews.length ? Math.round((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length) * 10) / 10 : 0,
-    reviewCount: reviews.length, demo: false,
+    reviewCount: reviews.length, demo: isDemoProviderRecord(record),
   };
 }
 function requestFromRecord(record: any): ConnectionRequest {
@@ -72,6 +75,10 @@ function requestFromRecord(record: any): ConnectionRequest {
     id: record.id, consumerId: record.consumer.userId, consumerName: record.consumer.user.name,
     providerId: record.providerId, providerName: record.provider.name, planId: record.planId, planName: record.plan.name,
     state: record.state, city: record.city, address: record.address, status: requestFromDb[record.status as keyof typeof requestFromDb],
+    providerAvailable: record.provider?.available,
+    providerVerification: record.provider ? verificationFromDb[record.provider.verification as keyof typeof verificationFromDb] : undefined,
+    providerHasConfirmedPrice: Boolean(record.plan && Number.isSafeInteger(record.plan.priceNGN) && record.plan.priceNGN > 0),
+    providerStellarConfigured: Boolean(record.provider?.stellarPublicKey && isValidStellarAddress(record.provider.stellarPublicKey)),
     note: record.note ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
   };
 }
@@ -424,6 +431,10 @@ export class PrismaStore implements Store {
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: { ...requestInclude, provider: { include: providerInclude } } });
     if (!record || record.consumer.userId !== consumer.id) throw new DomainError('Request not found.', 404);
     if (!['ACCEPTED', 'ACTIVE'].includes(record.status)) throw new DomainError('A request must be accepted before payment.', 409);
+    if (!record.provider.available || record.provider.verification !== 'VERIFIED_PLATFORM') {
+      throw new DomainError('This provider is not onboarded and verified for payments.', 409);
+    }
+    assertConfirmedPlanPrice(record.plan);
     return record;
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
@@ -492,6 +503,7 @@ export class PrismaStore implements Store {
     const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
     if (!providerRecord) throw new DomainError('Provider not found.', 404);
     const provider = providerFromRecord(providerRecord);
+    assertProviderPaymentEligibility(provider, true);
     if (!provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
     if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
@@ -595,11 +607,16 @@ export class PrismaStore implements Store {
   }
   async listReviews(providerId: string): Promise<Review[]> {
     const records = await this.db.customerReview.findMany({ where: { providerId }, orderBy: { createdAt: 'desc' } });
-    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, author: record.author, rating: record.rating, comment: record.comment, createdAt: iso(record.createdAt), demo: record.demo }));
+    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, author: record.author, rating: record.rating, comment: record.comment, createdAt: iso(record.createdAt), demo: isDemoReviewRecord(record) }));
   }
   async createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can review providers.', 403);
-    const record = await this.db.customerReview.create({ data: { providerId: input.providerId, author: input.consumer.name, rating: input.rating, comment: input.comment, demo: false } });
+    const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId } });
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    if (!provider.available || provider.verification !== 'VERIFIED_PLATFORM') {
+      throw new DomainError('Reviews are unavailable until the provider completes onboarding and platform verification.', 409);
+    }
+    const record = await this.db.customerReview.create({ data: { providerId: input.providerId, author: input.consumer.name, rating: input.rating, comment: input.comment, demo: isDemoProviderRecord(provider) } });
     return { id: record.id, providerId: record.providerId, author: record.author, rating: record.rating, comment: record.comment, createdAt: iso(record.createdAt), demo: record.demo };
   }
   async listComplaints(user: User): Promise<Complaint[]> {
@@ -621,7 +638,7 @@ export class PrismaStore implements Store {
   }
   async listVerificationRecords(providerId?: string): Promise<VerificationRecord[]> {
     const records = await this.db.verificationRecord.findMany({ where: providerId ? { providerId } : {}, include: { reviewer: true }, orderBy: { createdAt: 'desc' } });
-    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, status: verificationFromDb[record.status as keyof typeof verificationFromDb], note: record.note, documents: record.documents, reviewer: record.reviewer?.name, createdAt: iso(record.createdAt) }));
+    return records.map((record: any) => ({ id: record.id, providerId: record.providerId, status: verificationFromDb[record.status as keyof typeof verificationFromDb], note: record.note, documents: record.documents, reviewer: record.reviewer?.name, demo: isDemoVerificationRecord(record), createdAt: iso(record.createdAt) }));
   }
   async verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider> {
     if (input.reviewer.role !== 'admin') throw new DomainError('Only administrators can verify providers.', 403);

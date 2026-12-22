@@ -3,6 +3,8 @@
 A Stellar-powered electricity marketplace connecting Nigerian consumers with alternative electricity providers. This repository contains a functional MVP: a React marketplace, an Express/TypeScript API, a Prisma/PostgreSQL data model, role-based workflows, and Soroban/Rust reference-contract source.
 
 > **Demonstration boundary:** every provider, review, price and availability record in the local demo is fictional. PowerCircle is not an electricity distribution company. Platform verification is not regulatory licensing, and a request or payment never proves physical electricity delivery.
+>
+> The six real-company listings in the target Supabase project are separate from this local demo fixture; see [the replacement report](docs/REAL_PROVIDER_REPLACEMENT.md) for their IDs, sources, and safeguards.
 
 ## Problem and solution
 
