@@ -39,6 +39,13 @@ describe('PowerCircle marketplace rules', () => {
     await expect(store.createRequest({ consumer: await consumer(store), providerId: 'demo-provider-greengrid', planId: 'demo-plan-greengrid-monthly', state: 'Enugu', city: 'Enugu', address: 'Demo address' })).rejects.toBeInstanceOf(DomainError);
   });
 
+  it('does not allow reviews for an unonboarded or unverified provider', async () => {
+    const store = new DemoStore();
+    await expect(store.createReview({
+      consumer: await consumer(store), providerId: 'demo-provider-enugu-sun', rating: 5, comment: 'A review must not be created.',
+    })).rejects.toThrow('Reviews are unavailable');
+  });
+
   it('lets a consumer end their own subscription and cancels the related request', async () => {
     const store = new DemoStore();
     const consumerUser = await consumer(store);
@@ -52,6 +59,21 @@ describe('PowerCircle marketplace rules', () => {
     const store = new DemoStore();
     const admin = (await store.findUserById('demo-admin'))!;
     await expect(store.verifyProvider({ providerId: 'demo-provider-enugu-sun', status: 'Verified (platform)', note: 'No evidence', documents: [], reviewer: admin })).rejects.toBeInstanceOf(DomainError);
+  });
+
+  it('rejects payment preparation for an unonboarded provider even with a destination and plan', async () => {
+    const store = new DemoStore();
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    await store.updateProvider('demo-user-greengrid', {
+      ...profile, available: false, verification: 'Pending verification',
+      stellarPublicKey: Keypair.random().publicKey(),
+    });
+    await expect(store.createStellarPayment({
+      consumer: await consumer(store), requestId: 'demo-request-active', source: Keypair.random().publicKey(), amountAsset: '1',
+    })).rejects.toThrow('not onboarded and verified');
+    await expect(store.createDirectStellarPayment({
+      consumer: await consumer(store), providerId: profile.id, source: Keypair.random().publicKey(), amountAsset: '1',
+    })).rejects.toThrow('not onboarded and verified');
   });
 
   it('does not prepare a chain payment for a demo provider without a configured destination', async () => {
@@ -137,5 +159,51 @@ describe('PowerCircle marketplace rules', () => {
 
     await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: 'not-a-stellar-public-key' });
     await expect(store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, source, amountAsset: '1' })).rejects.toThrow('destination is invalid');
+  });
+
+  it('uses the selected plan and a valid destination for current request prerequisites', async () => {
+    const store = new DemoStore();
+    const consumerUser = await consumer(store);
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: 'not-a-stellar-public-key' });
+    await store.updatePlan('demo-user-greengrid', 'demo-plan-greengrid-prepaid', { priceNGN: 0 });
+
+    const listed = (await store.listRequests(consumerUser)).find((request) => request.id === 'demo-request-active');
+    expect(listed?.providerHasConfirmedPrice).toBe(false);
+    expect(listed?.providerStellarConfigured).toBe(false);
+
+    const created = await store.createRequest({
+      consumer: consumerUser, providerId: profile.id, planId: 'demo-plan-greengrid-monthly',
+      state: 'Enugu', city: 'Enugu', address: 'Demo address',
+    });
+    expect(created.providerHasConfirmedPrice).toBe(true);
+    expect(created.providerStellarConfigured).toBe(false);
+    const transitioned = await store.transitionRequest(created.id, 'Accepted', await provider(store));
+    expect(transitioned.providerHasConfirmedPrice).toBe(true);
+    expect(transitioned.providerStellarConfigured).toBe(false);
+  });
+
+  it('labels providers, reviews, and verification history created in the demo store as fictional', async () => {
+    const store = new DemoStore();
+    const createdUser = await store.createUser({
+      name: 'New Demo Provider', email: 'new-demo@example.com', passwordHash: '', role: 'provider',
+      provider: {
+        name: 'New Demo Provider', description: 'Fictional provider created only for demonstration.',
+        category: 'Solar', serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }],
+        residential: true, commercial: true, available: true, regulatoryNote: 'Fictional demo status only.',
+      },
+    });
+    const createdProvider = (await store.getProviderByUser(createdUser.id))!;
+    expect(createdProvider.demo).toBe(true);
+    const admin = (await store.findUserById('demo-admin'))!;
+    await store.verifyProvider({
+      providerId: createdProvider.id, status: 'Verified (platform)', note: 'Fictional demo review.',
+      documents: [{ name: 'DEMONSTRATION document', type: 'demo' }], reviewer: admin,
+    });
+    const review = await store.createReview({
+      consumer: await consumer(store), providerId: createdProvider.id, rating: 5, comment: 'Fictional demo review.',
+    });
+    expect(review.demo).toBe(true);
+    expect((await store.listVerificationRecords(createdProvider.id)).every((record) => record.demo)).toBe(true);
   });
 });

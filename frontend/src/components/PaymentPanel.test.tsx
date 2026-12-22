@@ -40,7 +40,8 @@ const request: ConnectionRequest = {
 const directProvider: Provider = {
   id: 'provider-1', userId: 'provider-user-1', name: 'Test Provider', description: 'Test provider',
   category: 'Solar', verification: 'Verified (platform)', regulatoryNote: 'Demonstration only',
-  serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [], plans: [], requirements: [],
+  serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [],
+  plans: [{ id: 'plan-1', name: 'Confirmed test plan', priceNGN: 1000, unit: 'per month', billing: 'Monthly', description: 'Confirmed test price' }], requirements: [],
   residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_ADDRESS,
   rating: 5, reviewCount: 1, demo: true,
 };
@@ -299,5 +300,24 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.textContent).toContain('No transaction was submitted');
     expect(container.textContent).toContain('User rejected this request.');
     expect(mocks.api.mock.calls.some(([path]) => path === '/payments/payment-1/stellar/submit')).toBe(false);
+  });
+
+  it('blocks direct payment initiation when no confirmed plan price exists', async () => {
+    await render(<VarialWalletProvider><PaymentPanel provider={{ ...directProvider, plans: [] }} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    expect(container.textContent).toContain('Contact provider for pricing');
+    expect(container.textContent).toContain('confirmed positive plan price');
+    expect(container.querySelector('button')).toBeNull();
+    expect(mocks.api).not.toHaveBeenCalled();
+  });
+
+  it('blocks a request-linked panel when current provider prerequisites are missing', async () => {
+    await render(<VarialWalletProvider><PaymentPanel request={{
+      ...request, providerAvailable: false, providerVerification: 'Pending verification',
+      providerHasConfirmedPrice: false, providerStellarConfigured: false,
+    }} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    expect(container.textContent).toContain('Payment unavailable');
+    expect(container.textContent).toContain('Contact the provider for pricing');
+    expect(container.querySelector('button')).toBeNull();
+    expect(mocks.api).not.toHaveBeenCalled();
   });
 });

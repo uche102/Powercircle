@@ -70,6 +70,12 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
 
   if (!request && !provider) return <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">A request or provider is required to prepare a payment.</div>;
   if (request && !['Accepted', 'Active'].includes(request.status)) return <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Payment becomes available after the provider accepts the request. Acceptance alone does not confirm a physical connection.</div>;
+  const requestPaymentBlocked = Boolean(request && (request.providerAvailable === false
+    || (request.providerVerification !== undefined && request.providerVerification !== 'Verified (platform)')
+    || request.providerHasConfirmedPrice === false || request.providerStellarConfigured === false));
+  if (requestPaymentBlocked) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>Payment unavailable.</strong> Contact the provider for pricing. Payment requires completed onboarding, platform verification, a confirmed price, and a confirmed receiving wallet.</div>;
+  if (provider && (!provider.available || provider.verification !== 'Verified (platform)')) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>Not yet onboarded / not verified by PowerCircle.</strong> Contact the provider for pricing. Payments are disabled until onboarding, confirmed pricing, and a confirmed receiving wallet are complete.</div>;
+  if (direct && !provider?.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>Contact provider for pricing.</strong> A direct payment cannot be prepared without a confirmed positive plan price and a confirmed receiving wallet.</div>;
   if (direct && !provider?.stellarPublicKey) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800">This provider has not configured a Stellar Testnet destination. A direct chain payment cannot be prepared.</div>;
 
   const resetAttempt = () => {
@@ -247,6 +253,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
   return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">{direct ? 'Direct Testnet payment' : 'Payment demonstration'}</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · optional</span></div>
     <p className="mt-2 text-xs leading-5 text-slate-500">{direct ? `Pay ${providerName} directly with Testnet XLM. No connection request or naira settlement is created.` : 'Record a labelled demo entry or complete a Testnet XLM demonstration payment with VARIAL. Testnet XLM is a simulated value; the naira plan price is a reference, not an automatic conversion or settlement.'}</p>
+    {provider?.demo && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-[11px] leading-4 text-amber-800">Demo Provider verification is fictional platform demonstration only; not regulatory licensing or independent verification.</p>}
 
     {direct && provider && !prepared && <dl className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
       <div><dt className="font-bold text-slate-500">Provider</dt><dd>{provider.name} · {provider.category}</dd></div>
