@@ -12,19 +12,30 @@ export function signSession(user: User): string {
 }
 
 export function requireAuth(store: Store) {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const header = req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Sign in required.' });
+
+    let subject: string;
     try {
-      const header = req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Sign in required.' });
-      const payload = jwt.verify(header.slice(7), secret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
-      const user = await store.findUserById(payload.sub as string);
+      const verified = jwt.verify(header.slice(7), secret, { algorithms: ['HS256'] });
+      if (typeof verified === 'string' || typeof verified.sub !== 'string' || !verified.sub) {
+        return res.status(401).json({ error: 'Session is invalid or expired.' });
+      }
+      subject = verified.sub;
+    } catch {
+      return res.status(401).json({ error: 'Session is invalid or expired.' });
+    }
+
+    // Only malformed/expired JWTs are authentication failures. Database
+    // outages/schema errors must reach the API error handler as 500s, not be
+    // mislabeled as 401 and silently look like an invalid browser session.
+    void store.findUserById(subject).then((user) => {
       if (!user) return res.status(401).json({ error: 'Session is no longer valid.' });
       (req as AuthRequest).user = user;
       (req as AuthRequest).store = store;
       next();
-    } catch {
-      return res.status(401).json({ error: 'Session is invalid or expired.' });
-    }
+    }).catch(next);
   };
 }
 

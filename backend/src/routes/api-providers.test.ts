@@ -7,6 +7,7 @@ import { DemoStore } from '../lib/demo-store';
 import { DomainError } from '../lib/errors';
 import { PrismaStore } from '../lib/prisma-store';
 import type { Store } from '../types';
+import { signSession } from '../middleware/auth';
 import { createApiRouter } from './api';
 
 const createdAt = new Date('2026-01-01T00:00:00.000Z');
@@ -133,7 +134,30 @@ describe('PostgreSQL authentication routes', () => {
       body: JSON.stringify({ email: 'consumer@postgres.example', password: 'secure consumer password' }),
     });
     expect(consumerLogin.status).toBe(200);
-    expect((await consumerLogin.json()).user.role).toBe('consumer');
+    const consumerSession = await consumerLogin.json();
+    expect(consumerSession.user.role).toBe('consumer');
+    expect(typeof consumerSession.token).toBe('string');
+
+    const me = await fetch(`${baseUrl}/auth/me`, { headers: { authorization: `Bearer ${consumerSession.token}` } });
+    expect(me.status).toBe(200);
+    expect((await me.json()).user.email).toBe('consumer@postgres.example');
+    expect((await fetch(`${baseUrl}/auth/me`)).status).toBe(401);
+
+    const wrongPassword = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'consumer@postgres.example', password: 'incorrect password' }),
+    });
+    expect(wrongPassword.status).toBe(401);
+    const unknownEmail = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'missing@postgres.example', password: 'irrelevant password' }),
+    });
+    expect(unknownEmail.status).toBe(401);
+    const duplicate = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Existing Consumer', email: 'CONSUMER@POSTGRES.EXAMPLE', password: 'another secure password', role: 'consumer', state: 'Lagos', city: 'Ikeja' }),
+    });
+    expect(duplicate.status).toBe(409);
 
     const providerResponse = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -160,6 +184,25 @@ describe('PostgreSQL authentication routes', () => {
       body: JSON.stringify({ name: 'Admin', email: 'admin@postgres.example', password: 'secure admin password', role: 'admin' }),
     });
     expect(admin.status).toBe(400);
+  });
+  it('propagates PostgreSQL failures as sanitized server errors for login and /auth/me', async () => {
+    const failingStore = new PrismaStore({
+      user: { findUnique: vi.fn().mockRejectedValue(new Error('sensitive database diagnostic')) },
+    });
+    const baseUrl = await startApi(failingStore);
+    const login = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'account@example.test', password: 'some password' }),
+    });
+    expect(login.status).toBe(500);
+    const loginError = await login.json();
+    expect(JSON.stringify(loginError)).not.toContain('sensitive database diagnostic');
+
+    const token = signSession({ id: 'existing-user', name: 'Existing User', email: 'account@example.test', role: 'consumer', createdAt: new Date().toISOString() });
+    const me = await fetch(`${baseUrl}/auth/me`, { headers: { authorization: `Bearer ${token}` } });
+    expect(me.status).toBe(500);
+    const meError = await me.json();
+    expect(JSON.stringify(meError)).not.toContain('sensitive database diagnostic');
   });
 });
 

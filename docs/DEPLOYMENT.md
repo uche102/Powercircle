@@ -271,3 +271,37 @@ Still unverified or blocked:
   `docs/HACKATHON_TESTNET_REPORT.md`.
 - The demonstration `NGN_PER_XLM` rate must be replaced with a reliable pricing
   integration before claiming real naira conversion or settlement.
+
+## Production authentication incident follow-up
+
+Read-only checks after PR #10 merged established:
+
+- Vercel's current production deployment is commit
+  `22cc67d6c23a49fd5877b73dee9542cb02158324` (PR #10 merge commit, READY).
+  Its configured `VITE_API_BASE_URL` resolves to
+  `https://powercircle-api.onrender.com/api`.
+- Render service version and request logs could not be inspected: Render is not
+  available as a connected connector in this session, and the API endpoint was
+  unreachable from the sandbox. Do not claim the Render commit or exact runtime
+  stack trace from these checks.
+- Supabase has only the init and NGN-quote Prisma migration records. The
+  `20261221000001_provider_evidence_testnet` migration is unapplied. Read-only
+  schema inspection confirms its new `ProviderProfile` columns and
+  `ProviderProjectEvidence` table are absent. The merged Prisma code's broad
+  `providerProfile: true` auth include and provider/evidence reads can therefore
+  issue queries against columns/tables that do not exist (Prisma missing-column /
+  missing-table failures). This is a confirmed schema/version incompatibility;
+  the exact exception for the user's request still requires Render logs.
+- The production database has one `CONSUMER` with a structurally valid scrypt
+  hash and six `PROVIDER` rows without password hashes. No raw hashes or account
+  emails were returned. The email in the browser report was not supplied, so the
+  one consumer row cannot be conclusively matched to the reported account; a
+  matching password also cannot be confirmed without the password itself.
+- Authentication lookups now select only stable identity/profile fields and no
+  longer select every newer provider column. Session middleware distinguishes
+  invalid JWTs (401) from database failures (sanitized 500). This lets sign-in
+  and `/auth/me` avoid the unapplied provider migration; provider/evidence
+  resources still require the migration to be approved and applied before those
+  routes are compatible with the merged Prisma schema.
+
+No migration, production data change, password reset, or deploy was performed.
