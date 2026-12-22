@@ -39,6 +39,22 @@ enum VerificationStatus {
   SUSPENDED
 }
 
+enum ProjectStatus {
+  DOCUMENTED
+  OPERATIONAL
+  COMPLETED
+  ONGOING
+  UNDER_CONSTRUCTION
+  PLANNED
+  REGULATORY_RECORDED
+}
+
+enum LocationPrecision {
+  STATE
+  LGA
+  COMMUNITY
+}
+
 enum RequestStatus {
   PENDING
   ACCEPTED
@@ -115,7 +131,19 @@ model ProviderProfile {
   commercial      Boolean             @default(true)
   available       Boolean             @default(true)
   stellarPublicKey String?
+  stellarNetwork  String              @default("testnet")
+  /** Public-key format/network validation only; not ownership verification. */
+  stellarWalletVerified Boolean       @default(false)
+  stellarWalletCheckedAt DateTime?
+  headquartersState String?
+  headquartersCity String?
+  headquartersAddress String?
+  headquartersSourceUrl String?
+  headquartersCheckedAt DateTime?
+  /** Platform-owned Testnet demonstration only; never a real-company marker. */
+  testnetDemo     Boolean             @default(false)
   serviceAreas    ProviderServiceArea[]
+  evidence        ProviderProjectEvidence[]
   services        ElectricService[]
   requests        ConnectionRequest[]
   subscriptions   Subscription[]
@@ -134,6 +162,28 @@ model ProviderServiceArea {
   city       String
 
   @@unique([providerId, state, city])
+}
+
+/** Public project/location evidence, deliberately separate from request coverage. */
+model ProviderProjectEvidence {
+  id            String             @id @default(cuid())
+  providerId    String
+  provider      ProviderProfile    @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  state         String
+  community     String?
+  lga           String?
+  projectName   String?
+  projectStatus ProjectStatus      @default(DOCUMENTED)
+  locationPrecision LocationPrecision @default(COMMUNITY)
+  sourceUrl     String?
+  /** Publication date when supplied; checkedAt records the source review date. */
+  evidenceDate  DateTime?
+  checkedAt     DateTime           @default(now())
+  evidenceNote  String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([providerId, state])
 }
 
 model ElectricService {
@@ -250,7 +300,8 @@ model Payment {
 
 model PaymentQuote {
   quoteId            String   @id
-  requestId          String
+  requestId          String?
+  paymentType        String   @default("request")
   planId             String
   planName           String
   consumerId         String

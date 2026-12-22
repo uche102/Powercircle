@@ -43,6 +43,7 @@ const directProvider: Provider = {
   serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [],
   plans: [{ id: 'plan-1', name: 'Confirmed test plan', priceNGN: 1000, unit: 'per month', billing: 'Monthly', description: 'Confirmed test price' }], requirements: [],
   residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_ADDRESS,
+  stellarNetwork: 'testnet', stellarWalletVerified: true, stellarWalletCheckedAt: '2026-01-01T00:00:00.000Z', paymentEligible: true,
   rating: 5, reviewCount: 1, demo: true,
 };
 
@@ -64,7 +65,7 @@ const prepared = {
 };
 
 const quotedQuote = {
-  quoteId: 'quote-1', requestId: request.id, planId: request.planId, planName: request.planName,
+  quoteId: 'quote-1', requestId: request.id, paymentType: 'request', planId: request.planId, planName: request.planName,
   consumerId: request.consumerId, providerId: request.providerId, source: ADDRESS, destination: PROVIDER_ADDRESS,
   amountNGN: 1000, ngnPerXlm: '1500.00', amountXlm: '0.6666667', quotedXlm: '0.6666667',
   networkFee: '0.0000100', networkFeeStroops: '100', createdAt: '2026-01-01T00:00:00.000Z',
@@ -176,24 +177,33 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.textContent).not.toContain('Review before signing');
   });
 
-  it('initiates a direct provider payment without a request or browser destination', async () => {
+  it('quotes a selected plan before preparing a direct payment without a request or browser destination', async () => {
+    const directQuote = {
+      ...quotedQuote, quoteId: 'quote-direct', requestId: undefined, paymentType: 'direct' as const,
+      planId: 'plan-1', planName: 'Confirmed test plan',
+    };
     const directPrepared = {
-      ...prepared,
+      ...quotedPrepared, quoteId: directQuote.quoteId, quote: directQuote,
       payment: {
-        ...prepared.payment, requestId: undefined, planId: undefined, planName: undefined,
-        paymentType: 'direct' as const, amountNGN: null, providerName: directProvider.name,
+        ...quotedPrepared.payment, requestId: undefined, planId: 'plan-1', planName: 'Confirmed test plan',
+        paymentType: 'direct' as const, amountNGN: 1000, providerName: directProvider.name,
+        stellarQuoteId: directQuote.quoteId,
       },
     };
-    mocks.api.mockResolvedValue(directPrepared);
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/quote') return { ...directQuote, quote: directQuote };
+      if (path === '/payments/stellar/prepare') return directPrepared;
+      throw new Error(`Unexpected API path: ${path}`);
+    });
     await render(<VarialWalletProvider><PaymentPanel provider={directProvider} onRefresh={vi.fn()} /></VarialWalletProvider>);
     await click(button('Connect VARIAL Wallet'));
-    await click(button('Prepare Testnet payment'));
+    await click(button('Get NGN quote & prepare Testnet payment'));
 
-    const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
-    expect(body).toEqual({ providerId: directProvider.id, source: ADDRESS, amountAsset: '1' });
-    expect(body).not.toHaveProperty('requestId');
-    expect(body).not.toHaveProperty('destination');
-    expect(container.textContent).toContain('Direct provider payment');
+    const quoteCall = mocks.api.mock.calls.find(([path]) => path === '/payments/stellar/quote');
+    const prepareCall = mocks.api.mock.calls.find(([path]) => path === '/payments/stellar/prepare');
+    expect(JSON.parse(quoteCall?.[1].body as string)).toEqual({ providerId: directProvider.id, planId: 'plan-1', source: ADDRESS });
+    expect(JSON.parse(prepareCall?.[1].body as string)).toEqual({ providerId: directProvider.id, planId: 'plan-1', quoteId: 'quote-direct', source: ADDRESS });
+    expect(container.textContent).toContain('Direct Testnet payment');
     expect(container.textContent).toContain('Solar');
     expect(container.textContent).toContain('Verified (platform)');
     expect(container.textContent).toContain('Enugu: Enugu');
@@ -308,6 +318,23 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.textContent).toContain('confirmed positive plan price');
     expect(container.querySelector('button')).toBeNull();
     expect(mocks.api).not.toHaveBeenCalled();
+  });
+
+  it('explains why a real provider cannot receive a payment', async () => {
+    await render(<VarialWalletProvider><PaymentPanel provider={{
+      ...directProvider, demo: false, paymentEligible: false,
+      paymentEligibilityReason: 'Real providers require actual onboarding and a valid provider-controlled destination.',
+    }} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    expect(container.textContent).toContain('Real provider payments are disabled');
+    expect(container.textContent).toContain('actual onboarding');
+    expect(mocks.api).not.toHaveBeenCalled();
+  });
+
+  it('labels the Testnet demo request and does not offer a fake NGN demo record', async () => {
+    await render(<VarialWalletProvider><PaymentPanel request={{ ...request, testnetDemo: true }} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    expect(container.textContent).toContain('PowerCircle Testnet Demo Provider');
+    expect(container.textContent).toContain('no real company partnership');
+    expect(container.textContent).not.toContain('Record demo payment');
   });
 
   it('blocks a request-linked panel when current provider prerequisites are missing', async () => {

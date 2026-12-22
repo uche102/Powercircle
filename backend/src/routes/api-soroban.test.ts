@@ -44,8 +44,8 @@ let server: Server | undefined;
 async function fixture(): Promise<Fixture> {
   const store = new DemoStore();
   const consumer = (await store.findUserById('demo-consumer'))!;
-  const profile = (await store.getProvider('demo-provider-greengrid'))!;
-  await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: Keypair.random().publicKey() });
+  const actor = (await store.findUserById('demo-user-greengrid'))!;
+  await store.updateProviderWallet({ userId: 'demo-user-greengrid', actor, stellarPublicKey: Keypair.random().publicKey(), stellarNetwork: 'testnet' });
   let payment = await store.createStellarPayment({ consumer, requestId: 'demo-request-active', source: operator.publicKey(), amountAsset: '0.001' });
   payment = await store.updatePayment(payment.id, {
     status: 'Submitted', stellarTxHash: paymentHash, expectedStatus: 'Pending', expectedTxHash: null,

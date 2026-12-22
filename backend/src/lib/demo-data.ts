@@ -1,4 +1,8 @@
 import type { Plan, Provider, ProviderCategory, Review, Service, ServiceArea } from '../types.js';
+import {
+  TESTNET_DEMO_PLAN_ID, TESTNET_DEMO_PLAN_PRICE_NGN, TESTNET_DEMO_PROVIDER_ID,
+  TESTNET_DEMO_PROVIDER_USER_ID,
+} from './demo-records.js';
 
 // Zero-database demonstration fixture only. Real company listings in
 // PostgreSQL/Supabase are maintained separately and never seeded from this file.
@@ -122,6 +126,41 @@ for (const provider of DEMO_PROVIDERS) {
   provider.plans = provider.services.flatMap((item) => item.plans);
   provider.requirements = provider.services.flatMap((item) => item.requirements);
 }
+
+/**
+ * A platform-owned payment demonstration, deliberately outside the six real
+ * company directory records. It has no physical service area or delivery claim.
+ */
+export const TESTNET_DEMO_PROVIDER: Provider = {
+  id: TESTNET_DEMO_PROVIDER_ID,
+  userId: TESTNET_DEMO_PROVIDER_USER_ID,
+  name: 'PowerCircle Testnet Demo Provider',
+  description: 'Platform-owned Stellar Testnet payment demonstration only. Not a real electricity company, PowerCircle partner, or electricity delivery service.',
+  category: 'Solar',
+  verification: 'Verified (platform)',
+  regulatoryNote: 'Testnet demonstration eligibility only. This is not regulatory licensing, independent verification, or a real provider partnership.',
+  serviceAreas: [],
+  services: [{
+    id: 'demo-service-powercircle-testnet',
+    name: 'Testnet payment demonstration (no electricity service)',
+    description: 'A simulated Testnet XLM payment workflow with an illustrative NGN reference price. No physical electricity service is offered.',
+    category: 'Solar', residential: false, commercial: false, available: true,
+    requirements: ['Connect a VARIAL Testnet consumer wallet', 'Review source and destination', 'Testnet XLM only; no naira settlement'],
+    plans: [{
+      id: TESTNET_DEMO_PLAN_ID,
+      name: 'Testnet-only XLM demonstration plan',
+      priceNGN: TESTNET_DEMO_PLAN_PRICE_NGN,
+      unit: 'per demonstration', billing: 'One-time',
+      description: 'Illustrative NGN reference for the backend demonstration quote. Testnet XLM is not NGN settlement and no electricity is delivered.',
+    }],
+  }],
+  plans: [], requirements: [], residential: false, commercial: false, available: true,
+  stellarPublicKey: undefined,
+  stellarNetwork: 'testnet', stellarWalletVerified: false,
+  rating: 0, reviewCount: 0, demo: true, testnetDemo: true,
+};
+TESTNET_DEMO_PROVIDER.plans = TESTNET_DEMO_PROVIDER.services.flatMap((item) => item.plans);
+TESTNET_DEMO_PROVIDER.requirements = TESTNET_DEMO_PROVIDER.services.flatMap((item) => item.requirements);
 
 export const DEMO_REVIEWS: Review[] = [
   { id: 'demo-review-1', providerId: 'demo-provider-greengrid', author: 'Demo customer A', rating: 5, comment: 'Demonstration review: clear plan comparison and request tracking.', createdAt: '2026-01-12T10:00:00.000Z', demo: true },

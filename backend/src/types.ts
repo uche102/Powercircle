@@ -4,6 +4,7 @@ export type VerificationStatus = 'Pending verification' | 'Verified (platform)' 
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
 export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
 export type SorobanPaymentStatus = Exclude<PaymentStatus, 'Demo recorded'>;
+export type ProjectStatus = 'documented' | 'operational' | 'completed' | 'ongoing' | 'under construction' | 'planned' | 'regulatory-recorded';
 
 /** Current contract reference state. The paymentTxHash is the Horizon payment,
  * not the Soroban invocation hash. */
@@ -51,7 +52,30 @@ export interface User {
   createdAt: string;
 }
 export interface AuthUser extends User { passwordHash: string; }
+/** A declared request-coverage location; not project evidence. */
 export interface ServiceArea { state: string; cities: string[]; }
+export interface ProviderProjectEvidenceInput {
+  state: string;
+  community?: string;
+  lga?: string;
+  projectName?: string;
+  projectStatus?: ProjectStatus;
+  locationPrecision?: 'state' | 'lga' | 'community';
+  sourceUrl?: string;
+  /** Publication date when supplied by the source. */
+  evidenceDate?: string;
+  /** Date the source was reviewed; defaults to the write/access date. */
+  checkedAt?: string;
+  evidenceNote?: string;
+}
+export interface ProviderProjectEvidence extends ProviderProjectEvidenceInput {
+  id: string;
+  projectStatus: ProjectStatus;
+  locationPrecision: 'state' | 'lga' | 'community';
+  checkedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
 export interface Plan {
   id: string;
   name: string;
@@ -80,6 +104,9 @@ export interface Provider {
   verification: VerificationStatus;
   regulatoryNote: string;
   serviceAreas: ServiceArea[];
+  /** Public project/location records; never request coverage by themselves.
+   * The API emits an array; the option keeps older local fixtures compatible. */
+  evidence?: ProviderProjectEvidence[];
   services: Service[];
   plans: Plan[];
   requirements: string[];
@@ -87,9 +114,23 @@ export interface Provider {
   commercial: boolean;
   available: boolean;
   stellarPublicKey?: string;
+  stellarNetwork?: string;
+  /** Format/network validation only; never a claim of wallet ownership. */
+  stellarWalletVerified?: boolean;
+  stellarWalletCheckedAt?: string;
+  headquartersState?: string;
+  headquartersCity?: string;
+  headquartersAddress?: string;
+  headquartersSourceUrl?: string;
+  headquartersCheckedAt?: string;
+  /** API-derived payment summary; distinct from documented project evidence. */
+  paymentEligible?: boolean;
+  paymentEligibilityReason?: string;
   rating: number;
   reviewCount: number;
   demo: boolean;
+  /** Platform-owned Testnet demonstration; not a real-company partnership. */
+  testnetDemo?: boolean;
 }
 export interface ConnectionRequest {
   id: string;
@@ -109,6 +150,9 @@ export interface ConnectionRequest {
   providerVerification?: VerificationStatus;
   providerHasConfirmedPrice?: boolean;
   providerStellarConfigured?: boolean;
+  providerStellarWalletValidated?: boolean;
+  /** True only for the platform-owned Testnet demonstration request flow. */
+  testnetDemo?: boolean;
   createdAt: string;
   updatedAt: string;
   note?: string;
@@ -128,7 +172,9 @@ export type PaymentType = 'request' | 'direct';
 /** A server-issued, expiring NGN-to-XLM demonstration quotation. */
 export interface PaymentQuote {
   quoteId: string;
-  requestId: string;
+  /** Null for a direct plan payment; request-linked quotes retain their request. */
+  requestId?: string;
+  paymentType?: PaymentType;
   planId: string;
   planName: string;
   /** User ID used for ownership checks. */
@@ -170,6 +216,7 @@ export interface Payment {
   providerName?: string;
   providerCategory?: ProviderCategory;
   providerVerification?: VerificationStatus;
+  providerTestnetDemo?: boolean;
   providerServiceAreas?: ServiceArea[];
   /** API-facing consumer ID is the User ID, not the ConsumerProfile ID. */
   consumerId: string;
@@ -232,7 +279,11 @@ export interface VerificationRecord {
 
 export interface ProviderFilters {
   state?: string;
+  evidenceState?: string;
   city?: string;
+  lga?: string;
+  community?: string;
+  projectStatus?: ProjectStatus;
   category?: string;
   availability?: string;
   customer?: string;
@@ -264,6 +315,7 @@ export interface Store {
   getProvider(id: string): Promise<Provider | undefined>;
   getProviderByUser(userId: string): Promise<Provider | undefined>;
   updateProvider(userId: string, input: ProviderInput): Promise<Provider>;
+  updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider>;
   createService(userId: string, input: ServiceInput): Promise<Service>;
   updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service>;
   createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan>;
@@ -292,10 +344,10 @@ export interface Store {
     expectedStatus?: SorobanPaymentStatus; expectedInvocationHash?: string | null;
   }): Promise<SorobanRecord>;
   createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment>;
-  createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote>;
+  createStellarQuote(input: { consumer: User; requestId?: string; providerId?: string; planId?: string; source: string }): Promise<PaymentQuote>;
   findStellarQuote(quoteId: string): Promise<PaymentQuote | undefined>;
   createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment>;
-  createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment>;
+  createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset?: string; planId?: string; quote?: PaymentQuote }): Promise<Payment>;
   updatePayment(id: string, input: PaymentUpdate): Promise<Payment>;
   listReviews(providerId: string): Promise<Review[]>;
   createReview(input: { consumer: User; providerId: string; rating: number; comment: string }): Promise<Review>;
@@ -314,11 +366,17 @@ export interface ProviderInput {
   description: string;
   category: ProviderCategory;
   serviceAreas: ServiceArea[];
+  /** Omitted means preserve existing evidence during a profile update. */
+  evidence?: ProviderProjectEvidenceInput[];
   residential: boolean;
   commercial: boolean;
   available: boolean;
   regulatoryNote: string;
-  stellarPublicKey?: string;
+  headquartersState?: string;
+  headquartersCity?: string;
+  headquartersAddress?: string;
+  headquartersSourceUrl?: string;
+  headquartersCheckedAt?: string;
 }
 export interface ServiceInput {
   name: string;

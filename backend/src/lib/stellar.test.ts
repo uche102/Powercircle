@@ -186,8 +186,10 @@ describe('canonical Horizon verification', () => {
 
 describe('direct consumer payments', () => {
   const directPayment: Payment = {
-    ...payment, requestId: undefined, planId: undefined, planName: undefined, paymentType: 'direct', amountNGN: null,
-    stellarMemo: 'PC-direct-test',
+    ...payment, requestId: undefined, planId: 'plan-direct', planName: 'Direct plan', paymentType: 'direct', amountNGN: 1500,
+    stellarMemo: 'PC-direct-test', stellarQuoteId: 'quote-direct-test',
+    stellarQuoteCreatedAt: '2026-01-01T00:00:00.000Z', stellarQuoteExpiresAt: '2099-01-01T00:00:00.000Z',
+    stellarNgNPerXlm: '1500.00', stellarQuotedXlm: '1',
   };
 
   function directTransaction(sign = false) {
@@ -201,8 +203,8 @@ describe('direct consumer payments', () => {
   }
 
   it('rejects malformed direct records with fabricated request or naira data', () => {
-    expect(() => decodeAndValidateStellarPayment({ ...directPayment, requestId: 'fabricated-request' }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
-    expect(() => decodeAndValidateStellarPayment({ ...directPayment, amountNGN: 5000 }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, requestId: 'fabricated-request' }, directTransaction().toXDR())).toThrow('A direct payment cannot contain');
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, amountNGN: 5000 }, directTransaction().toXDR())).toThrow('NGN amount');
   });
 
   it('prepares a real Testnet XDR with the consumer source and provider destination', async () => {

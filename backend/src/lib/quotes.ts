@@ -75,7 +75,6 @@ export function assertQuoteMatchesPayment(
   input: { quoteId?: string; enforceExpiry?: boolean } = {},
   now: number = Date.now(),
 ): void {
-  if (payment.paymentType === 'direct') return;
   if (!payment.stellarQuoteId || !payment.stellarQuoteCreatedAt || !payment.stellarQuoteExpiresAt || !payment.stellarNgNPerXlm
     || !payment.stellarQuotedXlm || payment.amountNGN == null) {
     throw new DomainError('This payment does not have the required NGN quotation. Prepare a new quote.', 409);
@@ -109,8 +108,18 @@ export function assertQuoteMatchesPayment(
     throw new DomainError('The payment does not exactly match its quoted XLM amount.', 409);
   }
   if (actual !== quoted) throw new DomainError('The payment amount was modified after quotation.', 409);
-  if (!payment.stellarSource || !payment.stellarDestination || !payment.planId || !payment.requestId) {
-    throw new DomainError('The quote is missing its exact consumer, provider, or plan binding.', 409);
+  let expectedQuoted: string;
+  try {
+    expectedQuoted = convertNgNToXlm(payment.amountNGN, payment.stellarNgNPerXlm, created).amountXlm;
+  } catch {
+    throw new DomainError('The payment quotation is inconsistent. Prepare a new quote.', 409);
+  }
+  if (normalizeStellarAmount(expectedQuoted) !== quoted) {
+    throw new DomainError('The payment NGN amount does not match its quotation.', 409);
+  }
+  const missingRequestBinding = payment.paymentType !== 'direct' && !payment.requestId;
+  if (!payment.stellarSource || !payment.stellarDestination || !payment.planId || missingRequestBinding) {
+    throw new DomainError('The quote is missing its exact consumer, provider, request, or plan binding.', 409);
   }
 }
 
@@ -121,7 +130,10 @@ export function assertQuotePaymentMatches(quote: PaymentQuote, payment: Payment)
   if (!Number.isFinite(created) || !Number.isFinite(expires) || expires <= created) {
     throw new DomainError('The quotation has invalid timestamps.', 409);
   }
-  if (payment.paymentType === 'direct' || payment.stellarQuoteId !== quote.quoteId
+  const directMismatch = payment.paymentType === 'direct'
+    ? quote.paymentType !== 'direct' || Boolean(quote.requestId)
+    : quote.paymentType === 'direct';
+  if (directMismatch || payment.stellarQuoteId !== quote.quoteId
     || payment.requestId !== quote.requestId || payment.planId !== quote.planId
     || payment.providerId !== quote.providerId || payment.consumerId !== quote.consumerId
     || payment.stellarSource !== quote.source || payment.stellarDestination !== quote.destination
@@ -137,6 +149,7 @@ export function quotePayload(quote: PaymentQuote) {
   return {
     quoteId: quote.quoteId,
     requestId: quote.requestId,
+    paymentType: quote.paymentType ?? 'request',
     planId: quote.planId,
     planName: quote.planName,
     consumerId: quote.consumerId,
