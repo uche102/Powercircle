@@ -4,12 +4,16 @@ import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
-  decodeAndValidateStellarPayment, prepareStellarPayment, reconcileStellarPayment,
-  stellarConfig, stellarTransactionHash, submitAndVerifyStellarPayment,
+  decodeAndValidateStellarPayment, isValidStellarAddress, prepareStellarPayment, reconcileStellarPayment,
+  stellarConfig, stellarTransactionAmount, stellarTransactionFeeStroops, stellarTransactionHash, submitAndVerifyStellarPayment,
   type StellarPaymentOutcome,
 } from '../lib/stellar.js';
+import {
+  assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches, quotePayload,
+} from '../lib/quotes.js';
+import { formatStellarUnits, normalizeStellarAmount } from '../lib/xlm.js';
 import { requireAuth, requireRole, signSession, type AuthRequest } from '../middleware/auth.js';
-import type { Payment, SorobanPaymentStatus, Store, User } from '../types.js';
+import type { Payment, PaymentQuote, PaymentUpdate, SorobanPaymentStatus, Store, User } from '../types.js';
 import {
   prepareSorobanPaymentReference, reconcileSorobanPayment, sorobanConfigStatus,
   submitSorobanSignedInvocation, type PreparedSorobanPaymentReference, type SorobanOperationOutcome,
@@ -19,7 +23,7 @@ import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
-  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarSubmitSchema, statusSchema, verificationSchema, parse,
+  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema, parse,
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
@@ -59,6 +63,54 @@ export function createApiRouter(store: Store): Router {
   const router = Router();
   const authRouter = Router();
   authRouter.use(requireAuth(store));
+  const assertDirectDestinationCurrent = async (payment: Payment) => {
+    if (payment.paymentType !== 'direct') return;
+    const provider = await store.getProvider(payment.providerId);
+    if (!provider?.stellarPublicKey || !isValidStellarAddress(provider.stellarPublicKey) || provider.stellarPublicKey !== payment.stellarDestination) {
+      throw new DomainError('The provider destination changed or is invalid. Prepare a new direct payment before submitting.', 409);
+    }
+  };
+  const assertQuoteContext = async (user: User, quote: PaymentQuote, requestId: string, source?: string) => {
+    if (quote.consumerId !== user.id || quote.requestId !== requestId || (source && quote.source !== source)) {
+      throw new DomainError('The quote does not belong to this consumer, request, or wallet.', 409);
+    }
+    const request = (await store.listRequests(user)).find((item) => item.id === requestId);
+    if (!request || !['Accepted', 'Active'].includes(request.status)
+      || request.planId !== quote.planId || request.providerId !== quote.providerId) {
+      throw new DomainError('The quote does not match an accepted/active request and its selected plan.', 409);
+    }
+    const provider = await store.getProvider(quote.providerId);
+    if (!provider?.stellarPublicKey || !isValidStellarAddress(provider.stellarPublicKey)
+      || provider.stellarPublicKey !== quote.destination) {
+      throw new DomainError('The provider destination changed or is invalid. Request a new quote.', 409);
+    }
+    const plan = provider.plans.find((item) => item.id === quote.planId);
+    if (!plan || plan.priceNGN !== quote.amountNGN || plan.name !== quote.planName || request.planName !== quote.planName) {
+      throw new DomainError('The selected plan or its price changed after quotation. Request a new quote.', 409);
+    }
+  };
+  const hasLiveQuote = (payment: Payment) => {
+    const expiry = Date.parse(payment.stellarQuoteExpiresAt ?? '');
+    return Number.isFinite(expiry) && expiry > Date.now();
+  };
+  const assertPaymentQuote = async (
+    user: User,
+    payment: Payment,
+    suppliedQuoteId?: string,
+    enforceExpiry = true,
+    checkCurrentContext = true,
+  ): Promise<PaymentQuote | undefined> => {
+    if (payment.paymentType === 'direct') return undefined;
+    if (!payment.stellarQuoteId) throw new DomainError('This request-linked payment has no quote. Prepare a new quotation.', 409);
+    const quote = await store.findStellarQuote(payment.stellarQuoteId);
+    if (!quote) throw new DomainError('The original quote could not be found. Prepare a new quotation.', 409);
+    assertQuoteMatchesPayment(payment, { quoteId: suppliedQuoteId ?? quote.quoteId, enforceExpiry });
+    if (enforceExpiry) assertQuoteNotExpired(quote);
+    assertQuotePaymentMatches(quote, payment);
+    if (checkCurrentContext) await assertQuoteContext(user, quote, payment.requestId!, payment.stellarSource);
+    else if (quote.consumerId !== user.id) throw new DomainError('The quote does not belong to this consumer.', 409);
+    return quote;
+  };
   // Serialize chain operations for a payment within this API process. Database
   // guards and unique hashes provide the second line of defence across workers.
   const activePaymentOperations = new Set<string>();
@@ -72,6 +124,7 @@ export function createApiRouter(store: Store): Router {
     const payment = (await store.listPayments(user)).find((item) => item.id === paymentId);
     if (!payment) throw new DomainError('Payment not found.', 404);
     if (payment.demo) throw new DomainError('Demo payment records cannot be used for Soroban contract operations.', 400);
+    if (payment.paymentType === 'direct') throw new DomainError('Soroban contract references require a request-linked payment.', 400);
     return payment;
   }
   async function reloadPayment(user: User, paymentId: string): Promise<Payment> {
@@ -198,33 +251,113 @@ export function createApiRouter(store: Store): Router {
     const input = parse(z.object({ requestId: z.string().min(1) }), req.body);
     res.status(201).json({ payment: await store.createDemoPayment({ consumer: userOf(req), requestId: input.requestId }) });
   }));
+  authRouter.post('/payments/stellar/quote', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const input = parse(stellarQuoteSchema, req.body);
+    const quote = await store.createStellarQuote({ consumer: userOf(req), requestId: input.requestId, source: input.source });
+    const body = quotePayload(quote);
+    res.status(201).json({ ...body, quote: body });
+  }));
   authRouter.post('/payments/stellar/prepare', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarPrepareSchema, req.body);
-    const ownedPayments = await store.listPayments(userOf(req));
-    let payment: Payment;
-    if (input.paymentId) {
-      const found = ownedPayments.find((item) => item.id === input.paymentId);
-      if (!found) throw new DomainError('Payment not found.', 404);
-      payment = found;
+    const user = userOf(req);
+    const direct = Boolean(input.providerId);
+    const requestId = input.requestId;
+    const providerId = input.providerId;
+    const ownedPayments = await store.listPayments(user);
+    let payment: Payment | undefined;
+    let quote: PaymentQuote | undefined;
+    let directProvider: Awaited<ReturnType<Store['getProvider']>>;
+
+    if (direct) {
+      directProvider = await store.getProvider(providerId!);
+      if (!directProvider) throw new DomainError('Provider not found.', 404);
+      if (!directProvider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+      if (!isValidStellarAddress(directProvider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+      if (input.paymentId) {
+        payment = ownedPayments.find((item) => item.id === input.paymentId);
+        if (!payment) throw new DomainError('Payment not found.', 404);
+      } else {
+        // Reuse only an unchanged direct preparation for the same provider and
+        // current configured destination. Never trust a browser destination.
+        payment = ownedPayments.find((item) => !item.demo && item.paymentType === 'direct' && item.providerId === providerId
+          && item.stellarDestination === directProvider!.stellarPublicKey && item.status === 'Pending' && !item.stellarTxHash
+          && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
+          ?? await store.createDirectStellarPayment({ consumer: user, providerId: providerId!, source: input.source, amountAsset: input.amountAsset! });
+      }
     } else {
-      // Reuse an unchanged pending preparation. This makes retries idempotent
-      // without preventing a new payment after a confirmed failed attempt.
-      payment = ownedPayments.find((item) => !item.demo && item.status === 'Pending' && !item.stellarTxHash
-        && item.requestId === input.requestId && item.stellarSource === input.source && item.amountAsset === input.amountAsset)
-        ?? await store.createStellarPayment({ consumer: userOf(req), requestId: input.requestId, source: input.source, amountAsset: input.amountAsset });
+      const assertBrowserAmountMatches = (expected: string) => {
+        if (!input.amountAsset) return;
+        try {
+          if (normalizeStellarAmount(input.amountAsset) !== normalizeStellarAmount(expected)) {
+            throw new DomainError('The XLM amount does not match the backend quotation. Use the quoted amount.', 409);
+          }
+        } catch (error) {
+          if (error instanceof DomainError && error.statusCode === 409) throw error;
+          throw new DomainError('The XLM amount is invalid or does not match the quotation.', 409);
+        }
+      };
+      if (input.quoteId) {
+        quote = await store.findStellarQuote(input.quoteId);
+        if (!quote) throw new DomainError('Quote not found. Request a new quotation.', 404);
+        await assertQuoteContext(user, quote, requestId!, input.source);
+        assertQuoteNotExpired(quote);
+        assertBrowserAmountMatches(quote.amountXlm);
+        payment = ownedPayments.find((item) => item.stellarQuoteId === quote!.quoteId);
+        if (input.paymentId && payment?.id !== input.paymentId) throw new DomainError('The payment does not match this quote.', 409);
+      } else if (input.paymentId) {
+        payment = ownedPayments.find((item) => item.id === input.paymentId);
+        if (!payment) throw new DomainError('Payment not found.', 404);
+        if (payment.stellarQuoteId) quote = await store.findStellarQuote(payment.stellarQuoteId);
+      } else {
+        payment = ownedPayments.find((item) => !item.demo && item.paymentType !== 'direct' && item.status === 'Pending' && !item.stellarTxHash
+          && item.requestId === requestId && item.stellarSource === input.source && item.stellarQuoteId && hasLiveQuote(item));
+        if (payment?.stellarQuoteId) quote = await store.findStellarQuote(payment.stellarQuoteId);
+      }
+      if (payment) {
+        if (!quote && payment.stellarQuoteId) quote = await store.findStellarQuote(payment.stellarQuoteId);
+        if (!quote) throw new DomainError('The original quote could not be found. Start a new quotation.', 409);
+        await assertPaymentQuote(user, payment, quote.quoteId);
+        assertBrowserAmountMatches(payment.amountAsset);
+      } else {
+        quote ??= await store.createStellarQuote({ consumer: user, requestId: requestId!, source: input.source });
+        assertBrowserAmountMatches(quote.amountXlm);
+        payment = await store.createStellarPayment({
+          consumer: user, requestId: requestId!, source: input.source, amountAsset: quote.amountXlm, quote,
+        });
+      }
     }
-    if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || payment.requestId !== input.requestId
-      || payment.stellarSource !== input.source || payment.amountAsset !== input.amountAsset) {
+
+    if (!payment) throw new DomainError('Payment could not be prepared.', 409);
+    const routingMatches = direct
+      ? payment.paymentType === 'direct' && payment.providerId === providerId && payment.stellarDestination === directProvider!.stellarPublicKey
+      : payment.paymentType !== 'direct' && payment.requestId === requestId;
+    if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || !routingMatches
+      || payment.stellarSource !== input.source || (direct && payment.amountAsset !== input.amountAsset)) {
       throw new DomainError('Payment details do not match this preparation or are no longer pending.', 409);
     }
-    // Preparation failures do not create a chain failure. The record remains
-    // Pending and can be prepared again with the same routing details.
+    // Both flows use the same backend XDR construction and validation. Request
+    // amounts have already been checked against their persisted quote.
     const prepared = await prepareStellarPayment(payment);
-    const updated = await store.updatePayment(payment.id, {
+    const feeStroops = prepared.networkFeeStroops ?? payment.stellarNetworkFeeStroops;
+    const fee = prepared.networkFee ?? (feeStroops ? formatStellarUnits(feeStroops) : payment.stellarNetworkFee);
+    const update: PaymentUpdate = {
       status: 'Pending', stellarPreparedHash: prepared.txHash,
       expectedStatus: 'Pending', expectedTxHash: null,
+      ...(feeStroops && fee ? { stellarNetworkFee: fee, stellarNetworkFeeStroops: feeStroops } : {}),
+    };
+    const updated = await store.updatePayment(payment.id, update);
+    const quoteBody = quote ? {
+      ...quotePayload(quote),
+      networkFee: updated.stellarNetworkFee ?? quote.networkFee,
+      networkFeeStroops: updated.stellarNetworkFeeStroops ?? quote.networkFeeStroops,
+    } : undefined;
+    res.json({
+      ...prepared, payment: updated,
+      ...(quoteBody ? {
+        quote: quoteBody, quoteId: quoteBody.quoteId, ngnPerXlm: quoteBody.ngnPerXlm,
+        amountXlm: quoteBody.amountXlm, expiresAt: quoteBody.expiresAt, networkFee: quoteBody.networkFee,
+      } : {}),
     });
-    res.json({ ...prepared, payment: updated });
   }));
   authRouter.post('/payments/:id/stellar/submit', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarSubmitSchema, req.body);
@@ -233,7 +366,24 @@ export function createApiRouter(store: Store): Router {
     if (initial.demo) throw new DomainError('Demo payment records cannot be submitted to Stellar.', 400);
     return withPaymentLock(initial.id, async () => {
       const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
+      const terminal = ['Verified', 'Failed', 'Refunded'].includes(payment.status);
+      // A recorded hash is reconciliation, not a new submission. It remains
+      // verifiable after quote expiry or a provider-profile rotation. Legacy
+      // unquoted terminal/submitted history is retained as well.
+      const existingSubmission = payment.status !== 'Pending' && Boolean(payment.stellarTxHash);
+      const needsQuoteValidation = payment.paymentType !== 'direct'
+        && (!existingSubmission || Boolean(payment.stellarQuoteId) || Boolean(input.quoteId));
+      if (needsQuoteValidation) {
+        await assertPaymentQuote(userOf(req), payment, input.quoteId, !existingSubmission, !existingSubmission);
+      }
+      if (!terminal && !existingSubmission) await assertDirectDestinationCurrent(payment);
       const transaction = decodeAndValidateStellarPayment(payment, input.signedXdr);
+      const actualXlm = stellarTransactionAmount(transaction);
+      const feeStroops = stellarTransactionFeeStroops(transaction);
+      const evidence = {
+        stellarActualXlm: actualXlm,
+        stellarNetworkFee: formatStellarUnits(feeStroops), stellarNetworkFeeStroops: feeStroops,
+      };
       if (transaction.signatures.length === 0) throw new DomainError('The transaction has no signatures. Sign it with VARIAL before submission.', 400);
       const txHash = stellarTransactionHash(transaction);
       if (payment.stellarPreparedHash && payment.stellarPreparedHash !== txHash) throw new DomainError('Signed transaction is not the exact transaction prepared by the backend.', 409);
@@ -251,13 +401,13 @@ export function createApiRouter(store: Store): Router {
           return res.json({ payment, txHash: payment.stellarTxHash, verification: payment.status, explorerUrl: explorerUrl(payment.stellarTxHash), message: `The existing ${payment.status} record was retained because a fresh Horizon check is unavailable.` });
         }
         if (outcome.status !== payment.status) throw new DomainError('Canonical Horizon evidence conflicts with the stored terminal payment state. Manual review is required.', 409);
-        const updated = await store.updatePayment(payment.id, { status: payment.status, stellarTxHash: txHash, ledger: outcome.ledger, expectedStatus: payment.status, expectedTxHash: txHash });
+        const updated = await store.updatePayment(payment.id, { ...evidence, status: payment.status, stellarTxHash: txHash, ledger: outcome.ledger, expectedStatus: payment.status, expectedTxHash: txHash });
         return res.json(stellarPayload(updated, outcome));
       }
 
       if (!payment.stellarPreparedHash || payment.stellarPreparedHash !== txHash) throw new DomainError('Prepare this payment again so the backend can issue the exact transaction to sign.', 409);
       const claimed = await store.updatePayment(payment.id, {
-        status: 'Submitted', stellarTxHash: txHash,
+        ...evidence, status: 'Submitted', stellarTxHash: txHash,
         expectedStatus: payment.status, expectedTxHash: payment.stellarTxHash ?? null,
       });
       let outcome: StellarPaymentOutcome;
@@ -287,6 +437,9 @@ export function createApiRouter(store: Store): Router {
     if (initial.demo) throw new DomainError('Demo payment records cannot be reconciled with Stellar.', 400);
     return withPaymentLock(initial.id, async () => {
       const payment = (await store.listPayments(userOf(req))).find((item) => item.id === initial.id)!;
+      if (payment.paymentType !== 'direct' && payment.stellarQuoteId) {
+        await assertPaymentQuote(userOf(req), payment, undefined, false, false);
+      }
       if (!payment.stellarTxHash) throw new DomainError('This payment has no backend-recorded transaction hash to reconcile.', 409);
       if (payment.status === 'Refunded') throw new DomainError('A refunded payment cannot be reconciled as a new submission.', 409);
       const txHash = payment.stellarTxHash;

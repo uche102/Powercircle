@@ -101,4 +101,41 @@ describe('PowerCircle marketplace rules', () => {
     expect(pending.status).toBe('Verification pending');
     expect(pending.stellarTxHash).toBe(hash);
   });
+
+  it('creates a direct Testnet payment without a request or naira amount', async () => {
+    const store = new DemoStore();
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    const destination = Keypair.random().publicKey();
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: destination });
+    const source = Keypair.random().publicKey();
+
+    const payment = await store.createDirectStellarPayment({
+      consumer: await consumer(store), providerId: profile.id, source, amountAsset: '2.5',
+    });
+
+    expect(payment.paymentType).toBe('direct');
+    expect(payment.requestId).toBeUndefined();
+    expect(payment.planId).toBeUndefined();
+    expect(payment.amountNGN).toBeNull();
+    expect(payment.amountAsset).toBe('2.5');
+    expect(payment.stellarSource).toBe(source);
+    expect(payment.stellarDestination).toBe(destination);
+    expect(payment.providerName).toBe(profile.name);
+    expect(payment.providerCategory).toBe(profile.category);
+    expect(payment.providerVerification).toBe(profile.verification);
+    expect((await store.listPayments(await consumer(store))).find((item) => item.id === payment.id)?.stellarDestination).toBe(destination);
+  });
+
+  it('rejects missing and malformed direct-payment receiving addresses', async () => {
+    const store = new DemoStore();
+    const profile = (await store.getProvider('demo-provider-greengrid'))!;
+    const consumerUser = await consumer(store);
+    const source = Keypair.random().publicKey();
+
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: undefined });
+    await expect(store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, source, amountAsset: '1' })).rejects.toThrow('no Stellar destination');
+
+    await store.updateProvider('demo-user-greengrid', { ...profile, stellarPublicKey: 'not-a-stellar-public-key' });
+    await expect(store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, source, amountAsset: '1' })).rejects.toThrow('destination is invalid');
+  });
 });

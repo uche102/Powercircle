@@ -4,7 +4,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk';
 import {
-  decodeAndValidateStellarPayment, memoText, normalizeStellarAmount,
+  decodeAndValidateStellarPayment, memoText, normalizeStellarAmount, prepareStellarPayment,
   reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
 } from './stellar';
 import { DomainError } from './errors';
@@ -181,5 +181,69 @@ describe('canonical Horizon verification', () => {
     const { horizon } = horizonMock(transaction);
     const result = await reconcileStellarPayment({ ...paymentFor(transaction), stellarTxHash: stellarTransactionHash(transaction) }, horizon);
     expect(result.status).toBe('Verified');
+  });
+});
+
+describe('direct consumer payments', () => {
+  const directPayment: Payment = {
+    ...payment, requestId: undefined, planId: undefined, planName: undefined, paymentType: 'direct', amountNGN: null,
+    stellarMemo: 'PC-direct-test',
+  };
+
+  function directTransaction(sign = false) {
+    const transaction = new TransactionBuilder(new Account(source.publicKey(), '1'), { fee: '100', networkPassphrase: Networks.TESTNET })
+      .addOperation(Operation.payment({ destination, asset: Asset.native(), amount: '1' }))
+      .addMemo(Memo.text(directPayment.stellarMemo!))
+      .setTimeout(300)
+      .build();
+    if (sign) transaction.sign(source);
+    return transaction;
+  }
+
+  it('rejects malformed direct records with fabricated request or naira data', () => {
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, requestId: 'fabricated-request' }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, amountNGN: 5000 }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
+  });
+
+  it('prepares a real Testnet XDR with the consumer source and provider destination', async () => {
+    const horizon = {
+      loadAccount: vi.fn().mockResolvedValue(new Account(source.publicKey(), '1')),
+      fetchBaseFee: vi.fn().mockResolvedValue('100'),
+    } as unknown as Horizon.Server;
+
+    const prepared = await prepareStellarPayment(directPayment, horizon);
+    const decoded = TransactionBuilder.fromXDR(prepared.unsignedXdr, Networks.TESTNET);
+
+    expect(prepared.source).toBe(source.publicKey());
+    expect(prepared.destination).toBe(destination);
+    expect(prepared.amount).toBe('1');
+    expect(decoded.source).toBe(source.publicKey());
+    expect(decoded.operations[0]).toMatchObject({ type: 'payment', destination, amount: '1.0000000' });
+    expect(prepared.networkPassphrase).toBe(Networks.TESTNET);
+  });
+
+  it('verifies a direct payment only from canonical Horizon evidence', async () => {
+    const transaction = directTransaction(true);
+    const { horizon } = horizonMock(transaction);
+    const result = await submitAndVerifyStellarPayment({
+      ...directPayment, stellarPreparedHash: stellarTransactionHash(transaction),
+    }, transaction.toXDR(), horizon);
+
+    expect(result.status).toBe('Verified');
+    expect(result.txHash).toBe(stellarTransactionHash(transaction));
+  });
+
+  it.each([
+    ['pending', { alwaysMissing: true, submitError: new Error('timeout') }, 'Verification pending'],
+    ['failed', { record: { successful: false } }, 'Failed'],
+  ] as const)('keeps a direct %s outcome distinct', async (_label, options, expected) => {
+    const transaction = directTransaction(true);
+    const overrides = options.record ? { record: canonicalRecord(transaction, options.record) } : options;
+    const { horizon } = horizonMock(transaction, overrides);
+    const result = await submitAndVerifyStellarPayment({
+      ...directPayment, stellarPreparedHash: stellarTransactionHash(transaction),
+    }, transaction.toXDR(), horizon);
+
+    expect(result.status).toBe(expected);
   });
 });

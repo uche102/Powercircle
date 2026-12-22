@@ -3,7 +3,7 @@ import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VarialWalletProvider } from '../lib/varialWalletContext';
-import type { ConnectionRequest, Payment, PaymentStatus } from '../lib/types';
+import type { ConnectionRequest, Payment, PaymentStatus, Provider } from '../lib/types';
 import { PaymentPanel } from './PaymentPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -25,6 +25,7 @@ vi.mock('../lib/varialWallet', () => ({
 
 const PASSPHRASE = 'Test SDF Network ; September 2015';
 const ADDRESS = 'GCTESTNETPUBLICKEY';
+const ADDRESS_B = 'GDSECONDTESTNETPUBLICKEY';
 const PROVIDER_ADDRESS = 'GPPROVIDERCONFIGUREDPUBLICKEY';
 const HASH = 'a'.repeat(64);
 const EXPLORER_URL = `https://stellar.expert/explorer/testnet/tx/${HASH}`;
@@ -34,6 +35,14 @@ const request: ConnectionRequest = {
   providerId: 'provider-1', providerName: 'Test Provider', planId: 'plan-1', planName: 'Test plan',
   state: 'Enugu', city: 'Enugu', address: 'Test address', status: 'Accepted',
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const directProvider: Provider = {
+  id: 'provider-1', userId: 'provider-user-1', name: 'Test Provider', description: 'Test provider',
+  category: 'Solar', verification: 'Verified (platform)', regulatoryNote: 'Demonstration only',
+  serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [], plans: [], requirements: [],
+  residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_ADDRESS,
+  rating: 5, reviewCount: 1, demo: true,
 };
 
 function payment(status: PaymentStatus): Payment {
@@ -51,6 +60,25 @@ const prepared = {
   paymentId: 'payment-1', unsignedXdr: 'unsigned-envelope', txHash: HASH,
   network: 'testnet' as const, networkPassphrase: PASSPHRASE, payment: payment('Pending'),
   source: ADDRESS, destination: PROVIDER_ADDRESS, asset: 'XLM' as const, amount: '1', memo: 'PC-payment-1',
+};
+
+const quotedQuote = {
+  quoteId: 'quote-1', requestId: request.id, planId: request.planId, planName: request.planName,
+  consumerId: request.consumerId, providerId: request.providerId, source: ADDRESS, destination: PROVIDER_ADDRESS,
+  amountNGN: 1000, ngnPerXlm: '1500.00', amountXlm: '0.6666667', quotedXlm: '0.6666667',
+  networkFee: '0.0000100', networkFeeStroops: '100', createdAt: '2026-01-01T00:00:00.000Z',
+  expiresAt: '2099-01-01T00:00:00.000Z', demonstrationOnly: true,
+};
+const quotedPrepared = {
+  ...prepared, amount: quotedQuote.amountXlm, amountXlm: quotedQuote.amountXlm,
+  quoteId: quotedQuote.quoteId, ngnPerXlm: quotedQuote.ngnPerXlm, expiresAt: quotedQuote.expiresAt,
+  networkFee: quotedQuote.networkFee, quote: quotedQuote,
+  payment: {
+    ...payment('Pending'), amountAsset: quotedQuote.amountXlm, stellarQuoteId: quotedQuote.quoteId,
+    stellarQuoteCreatedAt: quotedQuote.createdAt, stellarQuoteExpiresAt: quotedQuote.expiresAt,
+    stellarNgNPerXlm: quotedQuote.ngnPerXlm, stellarQuotedXlm: quotedQuote.amountXlm,
+    stellarNetworkFee: quotedQuote.networkFee, stellarNetworkFeeStroops: quotedQuote.networkFeeStroops,
+  },
 };
 
 let container: HTMLDivElement;
@@ -127,11 +155,48 @@ describe('PaymentPanel wallet integration', () => {
     await click(button('Prepare Testnet payment'));
     expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/prepare', expect.objectContaining({ method: 'POST' }));
     const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
-    expect(body).toEqual({ requestId: request.id, source: ADDRESS, amountAsset: '1' });
+    expect(body).toEqual({ requestId: request.id, source: ADDRESS });
     expect(body).not.toHaveProperty('destination');
     expect(container.textContent).toContain('Review before signing');
     expect(container.textContent).toContain(PROVIDER_ADDRESS);
     expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a prepared transaction when the wallet account changes', async () => {
+    mocks.api.mockResolvedValue(prepared);
+    await connectAndPrepare();
+    expect(container.textContent).toContain('Review before signing');
+
+    await click(container.querySelector('button[aria-label="Open VARIAL wallet menu"]')!);
+    mocks.connectVarialWallet.mockResolvedValue({ address: ADDRESS_B, network: 'TESTNET', networkPassphrase: PASSPHRASE });
+    await click(button('Reconnect / switch in VARIAL'));
+
+    expect(button('Prepare Testnet payment')).toBeTruthy();
+    expect(container.textContent).not.toContain('Review before signing');
+  });
+
+  it('initiates a direct provider payment without a request or browser destination', async () => {
+    const directPrepared = {
+      ...prepared,
+      payment: {
+        ...prepared.payment, requestId: undefined, planId: undefined, planName: undefined,
+        paymentType: 'direct' as const, amountNGN: null, providerName: directProvider.name,
+      },
+    };
+    mocks.api.mockResolvedValue(directPrepared);
+    await render(<VarialWalletProvider><PaymentPanel provider={directProvider} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    await click(button('Connect VARIAL Wallet'));
+    await click(button('Prepare Testnet payment'));
+
+    const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
+    expect(body).toEqual({ providerId: directProvider.id, source: ADDRESS, amountAsset: '1' });
+    expect(body).not.toHaveProperty('requestId');
+    expect(body).not.toHaveProperty('destination');
+    expect(container.textContent).toContain('Direct provider payment');
+    expect(container.textContent).toContain('Solar');
+    expect(container.textContent).toContain('Verified (platform)');
+    expect(container.textContent).toContain('Enugu: Enugu');
+    expect(container.textContent).toContain(PROVIDER_ADDRESS);
   });
 
   it('shows review details before signing and renders verified hash and Explorer link', async () => {
@@ -181,6 +246,48 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.querySelector(`a[href="${EXPLORER_URL}"]`)).not.toBeNull();
     if (status === 'Failed') expect(container.textContent).toContain('No verified payment was recorded');
     else expect(container.textContent).toContain('outcome is not yet known');
+  });
+
+  it('shows the NGN quotation and binds the quote ID to submission', async () => {
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/prepare') return quotedPrepared;
+      if (path === '/payments/payment-1/stellar/submit') return { payment: payment('Verified'), txHash: HASH };
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+    await renderPanel();
+    await click(button('Connect VARIAL Wallet'));
+    await click(button('Prepare Testnet payment'));
+
+    expect(container.textContent).toContain('NGN plan quotation');
+    expect(container.textContent).toContain('NGN plan price');
+    expect(container.textContent).toContain('₦1,000');
+    expect(container.textContent).toContain('0.6666667 XLM');
+    expect(container.textContent).toContain('₦1500.00 NGN per XLM');
+    expect(container.textContent).toContain('Estimated Stellar network fee');
+    expect(container.textContent).toContain('0.0000100 XLM');
+    expect(container.textContent).toContain('demonstration-only');
+    expect(container.textContent).toContain('quote-1');
+
+    await reviewAndSign();
+    const submission = mocks.api.mock.calls.find(([path]) => path === '/payments/payment-1/stellar/submit');
+    expect(JSON.parse(submission?.[1].body as string)).toEqual({ signedXdr: 'signed-envelope', quoteId: 'quote-1' });
+  });
+
+  it('does not request a new signature after the quotation expires', async () => {
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/prepare') return quotedPrepared;
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+    await renderPanel();
+    await click(button('Connect VARIAL Wallet'));
+    await click(button('Prepare Testnet payment'));
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(quotedQuote.expiresAt) + 1);
+    try {
+      await reviewAndSign();
+      expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
+      expect(mocks.api.mock.calls.some(([path]) => path === '/payments/payment-1/stellar/submit')).toBe(false);
+      expect(container.textContent).toContain('quotation has expired');
+    } finally { dateNow.mockRestore(); }
   });
 
   it('does not submit when VARIAL signing is rejected', async () => {

@@ -16,6 +16,9 @@ function validateRuntimeConfig() {
 async function main() {
   validateRuntimeConfig();
   const store = await createStore();
+  if (store.mode === 'demo') {
+    console.warn('PowerCircle API is using the non-persistent in-memory demo store. Set DATABASE_URL for PostgreSQL persistence.');
+  }
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());

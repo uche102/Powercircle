@@ -25,11 +25,15 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const json = (value: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(value) });
 export const patch = (value: unknown): RequestInit => ({ method: 'PATCH', body: JSON.stringify(value) });
 
-export function formatNGN(value: number): string {
+export function formatNGN(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
   return `₦${new Intl.NumberFormat('en-NG', { maximumFractionDigits: 0 }).format(value)}`;
 }
 export function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value));
+}
+export function formatDateTime(value: string): string {
+  return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }).format(new Date(value));
 }
 export function statusTone(status: string): string {
   if (['Verified', 'Verified (platform)', 'Active', 'Accepted', 'Resolved'].includes(status)) return 'bg-emerald-100 text-emerald-800';

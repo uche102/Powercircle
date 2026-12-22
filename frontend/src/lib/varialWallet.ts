@@ -7,7 +7,13 @@ export type VarialWalletSdk = Pick<
   'isConnected' | 'getAddress' | 'requestAccess' | 'getNetworkDetails' | 'signTransaction'
 >;
 
-const extensionSdk: VarialWalletSdk = VarialSdk;
+/** Lifecycle APIs supported by the installed VARIAL SDK. */
+export type VarialWalletLifecycleSdk = VarialWalletSdk & Pick<
+  typeof VarialSdk,
+  'disconnect' | 'WatchWalletChanges'
+>;
+
+const extensionSdk: VarialWalletLifecycleSdk = VarialSdk;
 
 function sdkError(fallback: string, error?: { message: string }): Error {
   const detail = error?.message.trim();
@@ -49,6 +55,24 @@ export async function connectVarialWallet(
   return { address, network: 'TESTNET', networkPassphrase };
 }
 
+export async function getVarialWalletState(
+  sdk: VarialWalletSdk = extensionSdk,
+): Promise<{ address: string; network: 'TESTNET'; networkPassphrase: string } | null> {
+  const connection = await sdk.isConnected();
+  if (connection.error) throw sdkError('Could not detect the VARIAL extension', connection.error);
+  if (!connection.isConnected) return null;
+
+  const currentAddress = await sdk.getAddress();
+  if (currentAddress.error || !currentAddress.address) return null;
+  const networkPassphrase = await requireTestnetNetwork(sdk);
+  return { address: currentAddress.address, network: 'TESTNET', networkPassphrase };
+}
+
+export async function disconnectVarialWallet(sdk: VarialWalletLifecycleSdk = extensionSdk): Promise<void> {
+  const result = await sdk.disconnect();
+  if (result.error) throw sdkError('VARIAL could not disconnect this site', result.error);
+}
+
 export async function signVarialTransaction(
   transactionXdr: string,
   options: { address: string; networkPassphrase: string },
@@ -57,8 +81,13 @@ export async function signVarialTransaction(
   if (options.networkPassphrase !== TESTNET_PASSPHRASE) {
     throw new Error('Refusing to sign a transaction for any network other than Stellar Testnet.');
   }
-  // Check the extension again at signing time; a wallet may have been switched
-  // networks after the connection was established.
+  // Verify both the current account and network immediately before asking the
+  // extension to sign. A signature response alone is not source verification.
+  const currentAddress = await sdk.getAddress();
+  if (currentAddress.error) throw sdkError('Could not verify the current VARIAL account', currentAddress.error);
+  if (currentAddress.address !== options.address) {
+    throw new Error('VARIAL account changed after preparation. Reconnect or refresh the payment; the envelope was not signed.');
+  }
   await requireTestnetNetwork(sdk);
 
   const signed = await sdk.signTransaction(transactionXdr, {
@@ -67,9 +96,17 @@ export async function signVarialTransaction(
   });
   if (signed.error) throw sdkError('VARIAL could not sign the transaction', signed.error);
   if (!signed.signedTxXdr) throw new Error('VARIAL did not return a signed transaction.');
-  if (signed.signerAddress && signed.signerAddress !== options.address) {
+  if (signed.signerAddress !== options.address) {
     throw new Error('VARIAL signed with a different wallet than the prepared source. The envelope was not submitted.');
   }
+  // The extension can switch accounts while its signing prompt is open. Do not
+  // return an envelope for submission if the wallet session changed meanwhile.
+  const afterSigning = await sdk.getAddress();
+  if (afterSigning.error) throw sdkError('Could not verify the VARIAL account after signing', afterSigning.error);
+  if (afterSigning.address !== options.address) {
+    throw new Error('VARIAL account changed while signing. The envelope was not submitted; prepare and sign again.');
+  }
+  await requireTestnetNetwork(sdk);
 
   // Normalize the SDK's signedTxXdr field to the backend's signedXdr request field.
   return { signedXdr: signed.signedTxXdr };
