@@ -5,6 +5,29 @@ import type { ProviderInput } from '../types';
 
 const createdAt = new Date('2026-12-21T00:00:00.000Z');
 
+describe('PrismaStore authentication schema compatibility', () => {
+  it('selects only stable identity and profile fields rather than all migrated provider columns', async () => {
+    const findUnique = vi.fn().mockResolvedValue({
+      id: 'consumer-1', name: 'Consumer', email: 'consumer@example.com', passwordHash: 'scrypt:hash',
+      role: 'CONSUMER', createdAt, consumerProfile: { state: 'Lagos', city: 'Ikeja' }, providerProfile: null,
+    });
+    const store = new PrismaStore({ user: { findUnique } });
+    const auth = await store.findUserByEmail(' CONSUMER@EXAMPLE.COM ');
+    expect(auth?.email).toBe('consumer@example.com');
+    expect(auth?.role).toBe('consumer');
+    const emailQuery = findUnique.mock.calls[0][0];
+    expect(emailQuery.where.email).toBe('consumer@example.com');
+    expect(emailQuery.select.providerProfile).toEqual({ select: { id: true } });
+    expect(emailQuery.select.consumerProfile).toEqual({ select: { state: true, city: true } });
+    expect(emailQuery.include).toBeUndefined();
+
+    await store.findUserById('consumer-1');
+    const idQuery = findUnique.mock.calls[1][0];
+    expect(idQuery.select.passwordHash).toBeUndefined();
+    expect(idQuery.select.providerProfile).toEqual({ select: { id: true } });
+  });
+});
+
 describe('PrismaStore provider registration boundaries', () => {
   it('persists submitted availability but never accepts a registration wallet key', async () => {
     const forgedKey = Keypair.random().publicKey();

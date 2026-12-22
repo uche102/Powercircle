@@ -42,6 +42,19 @@ const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map
 const providerInclude = { user: true, serviceAreas: true, evidence: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
 const paymentInclude = { consumer: { include: { user: true } }, provider: { include: { serviceAreas: true } }, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
+// Authentication only needs stable identity/profile fields. Do not include the
+// whole ProviderProfile model here: that can select columns from additive
+// provider-evidence migrations that are not yet deployed on every database.
+const authUserSelect = {
+  id: true, name: true, email: true, passwordHash: true, role: true, createdAt: true,
+  consumerProfile: { select: { state: true, city: true } },
+  providerProfile: { select: { id: true } },
+} as const;
+const authUserWithoutPasswordSelect = {
+  id: true, name: true, email: true, role: true, createdAt: true,
+  consumerProfile: { select: { state: true, city: true } },
+  providerProfile: { select: { id: true } },
+} as const;
 
 function userFromRecord(record: any): User {
   return {
@@ -197,11 +210,12 @@ export class PrismaStore implements Store {
   constructor(private readonly db: any) {}
 
   async findUserByEmail(email: string): Promise<AuthUser | undefined> {
-    const record = await this.db.user.findUnique({ where: { email: email.toLowerCase() }, include: { consumerProfile: true, providerProfile: true } });
+    const normalizedEmail = email.trim().toLowerCase();
+    const record = await this.db.user.findUnique({ where: { email: normalizedEmail }, select: authUserSelect });
     return record ? { ...userFromRecord(record), passwordHash: record.passwordHash } : undefined;
   }
   async findUserById(userId: string): Promise<User | undefined> {
-    const record = await this.db.user.findUnique({ where: { id: userId }, include: { consumerProfile: true, providerProfile: true } });
+    const record = await this.db.user.findUnique({ where: { id: userId }, select: authUserWithoutPasswordSelect });
     return record ? userFromRecord(record) : undefined;
   }
   async createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User> {
