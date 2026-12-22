@@ -6,9 +6,18 @@ import {
 import {
   decodeAndValidateStellarPayment, memoText, normalizeStellarAmount, prepareStellarPayment,
   reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
+  assertTestnetDemoEnabled, testnetDemoDestination, TESTNET_DEMO_RECEIVER,
 } from './stellar';
 import { DomainError } from './errors';
 import type { Payment } from '../types';
+
+describe('shared Testnet demonstration destination', () => {
+  it('uses the exact configured public wallet and rejects Mainnet mode', () => {
+    expect(testnetDemoDestination()).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
+    expect(TESTNET_DEMO_RECEIVER).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
+    expect(() => assertTestnetDemoEnabled(false)).toThrow('only on Stellar Testnet');
+  });
+});
 
 const source = Keypair.random();
 const destination = Keypair.random().publicKey();
@@ -186,8 +195,10 @@ describe('canonical Horizon verification', () => {
 
 describe('direct consumer payments', () => {
   const directPayment: Payment = {
-    ...payment, requestId: undefined, planId: undefined, planName: undefined, paymentType: 'direct', amountNGN: null,
-    stellarMemo: 'PC-direct-test',
+    ...payment, requestId: undefined, planId: 'plan-direct', planName: 'Direct plan', paymentType: 'direct', amountNGN: 1500,
+    stellarMemo: 'PC-direct-test', stellarQuoteId: 'quote-direct-test',
+    stellarQuoteCreatedAt: '2026-01-01T00:00:00.000Z', stellarQuoteExpiresAt: '2099-01-01T00:00:00.000Z',
+    stellarNgNPerXlm: '1500.00', stellarQuotedXlm: '1',
   };
 
   function directTransaction(sign = false) {
@@ -201,8 +212,8 @@ describe('direct consumer payments', () => {
   }
 
   it('rejects malformed direct records with fabricated request or naira data', () => {
-    expect(() => decodeAndValidateStellarPayment({ ...directPayment, requestId: 'fabricated-request' }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
-    expect(() => decodeAndValidateStellarPayment({ ...directPayment, amountNGN: 5000 }, directTransaction().toXDR())).toThrow('Direct payments cannot contain');
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, requestId: 'fabricated-request' }, directTransaction().toXDR())).toThrow('A direct payment cannot contain');
+    expect(() => decodeAndValidateStellarPayment({ ...directPayment, amountNGN: 5000 }, directTransaction().toXDR())).toThrow('NGN amount');
   });
 
   it('prepares a real Testnet XDR with the consumer source and provider destination', async () => {

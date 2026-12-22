@@ -18,6 +18,27 @@ export function DemoProviderBadge() {
   return <span className="badge bg-amber-100 text-amber-800">Demo Provider</span>;
 }
 
+export function TestnetDemoBadge() {
+  return <span className="badge bg-violet-100 text-violet-800">PowerCircle Testnet Demo Provider</span>;
+}
+
+export function ProjectStatusBadge({ status }: { status?: string }) {
+  const label = status === 'ongoing' ? 'Ongoing'
+    : status === 'under construction' ? 'Under construction'
+    : status === 'regulatory-recorded' ? 'Regulatory-recorded'
+      : status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Status not recorded';
+  const tone = status === 'operational' ? 'bg-emerald-100 text-emerald-800'
+    : status === 'completed' ? 'bg-cyan-100 text-cyan-800'
+      : status === 'ongoing' || status === 'under construction' ? 'bg-amber-100 text-amber-800'
+        : status === 'planned' ? 'bg-violet-100 text-violet-800' : 'bg-slate-200 text-slate-700';
+  return <span className={`badge ${tone}`}>{label}</span>;
+}
+
+export function PaymentEligibilityBadge({ eligible, testnetDemo = false }: { eligible?: boolean; testnetDemo?: boolean }) {
+  if (testnetDemo && eligible) return <span className="badge bg-violet-100 text-violet-800">Testnet-only payment demonstration</span>;
+  return <span className={`badge ${eligible ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>{eligible ? 'Payment preparation eligible' : 'Payments disabled'}</span>;
+}
+
 export function NotOnboardedBadge() {
   return <span className="badge bg-slate-200 text-slate-700">Not yet onboarded</span>;
 }

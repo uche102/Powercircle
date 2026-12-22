@@ -2,6 +2,32 @@
 
 ## Verified state
 
+### Provider-evidence/Testnet-wallet follow-up (2026-12-21)
+
+- The additive migration `20261221000001_provider_evidence_testnet` is checked
+  in, but is **not applied to Supabase**. Its checked-in SHA-256 is
+  `d60f021246373d3f5df320a201758fb237f9bdc0cef340fd9be1f0968af27ad0`. The
+  connector reports only the two existing dashboard records listed below. Do
+  not create a history row or run a production write as part of reviewing this
+  branch.
+- A fresh disposable PostgreSQL database accepted all three checked-in Prisma
+  migrations. A separate 39-row legacy-shaped fixture accepted the sequence:
+  first two Prisma migrations, legacy rows, then the additive migration.
+  Readback returned 39 evidence records, 39 unchanged coverage records, zero
+  real-company wallets, and one isolated fictional demo.
+- An initial legacy-sequence helper diagnosed history with only the last
+  migration directory and therefore emitted a misleading
+  `migrationsDirectoryIsBehind` result. Rerunning history diagnosis with the
+  complete checked-in migration directory returned no edited or failed
+  migrations and no history discrepancy; the three migration records were all
+  finished and not rolled back.
+- PaymentQuote parity was checked against the migrated disposable database:
+  all 17 columns, nullability/defaults, and three indexes match the current
+  Prisma model and migrations. The root backend/frontend production build also
+  passed during this follow-up.
+
+### Earlier production baseline review
+
 - Pull request: [#8](https://github.com/uche102/Powercircle/pull/8), branch
   `arena/beab3b4c-powercircle`. Do not merge it automatically.
 - Supabase project `ngvkliswentffqgngtxr` reported `db`, `pooler`, and `rest`
@@ -53,6 +79,37 @@
   application-table DDL, production deploy, real Stellar transaction, or account
   funding was performed.**
 
+## Hackathon authentication and shared Testnet payment changes (2026-12-21)
+
+- The sign-in error came from the demo-role buttons shown unconditionally on the
+  production sign-in page. The API deliberately returns 404 for `/auth/demo/:role`
+  whenever `DATABASE_URL` selects PostgreSQL. Production sign-in and registration
+  use the independent `/auth/login` and `/auth/register` endpoints; passwords
+  remain hashed and PostgreSQL-backed. Demo buttons now appear only in Vite
+  development builds. Public registration remains consumer/provider only; do not
+  create an admin through that endpoint.
+- PaymentQuotes already persist source and destination, and Payment rows already
+  snapshot both. The shared recipient is therefore server-selected and saved
+  into each quote/payment without a schema change. Backend preparation and XDR
+  validation require exact source/destination, amount, memo and Testnet network;
+  Horizon remains the canonical verification source. A frontend-supplied
+  destination is rejected. `STELLAR_TESTNET_DEMO_RECEIVER` is restricted to the
+  exact public key in the table below; no private key is used by the application.
+- All eligible provider-associated demonstrations use that PowerCircle recipient,
+  not provider wallets. Existing availability, PowerCircle verification and
+  confirmed plan-price checks remain unchanged; none of the six real company
+  records is promoted to available/verified by this change. The explicit UI
+  disclosure is: “Testnet demonstration: payments to providers currently go to
+  PowerCircle's shared demonstration wallet. No real electricity provider
+  receives these funds.” These are not provider receipts, subscriptions,
+  electricity delivery or NGN settlement.
+- No production migration, data write, production deploy, merge, or real wallet
+  transaction is authorized or claimed by this change. Vercel may create an
+  automatic PR preview deployment; it is not a production deployment. VARIAL use still requires the
+  consumer to connect and fund a Testnet wallet, review the backend-prepared
+  transaction, approve signing in VARIAL, then submit and wait for canonical
+  Horizon verification. Signing alone does not establish success.
+
 ## Render web service
 
 There is no checked-in `render.yaml`; configure the existing service or create a
@@ -100,6 +157,7 @@ contains them.
 | `STELLAR_NETWORK` | For Testnet payments | `testnet` |
 | `STELLAR_HORIZON_URL` | For Testnet payments | `https://horizon-testnet.stellar.org` |
 | `STELLAR_NETWORK_PASSPHRASE` | For Testnet payments | `Test SDF Network ; September 2015` |
+| `STELLAR_TESTNET_DEMO_RECEIVER` | Optional (defaults to the exact address shown) | `GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2` — if set, the backend requires this exact valid public key and only enables the route on Testnet. No secret key is needed or accepted. |
 | `NGN_PER_XLM` | For the quotation demonstration | `1500.00` — demonstration rate only, not a live exchange or redemption guarantee. |
 | `NGN_QUOTE_TTL_MS` | Optional quotation setting | `300000` (five minutes; valid range is positive and at most one day). |
 | `DEMO_NGN_PER_XLM` | Optional legacy fallback | Same demonstration rate as `NGN_PER_XLM` only if the legacy fallback is needed; `NGN_PER_XLM` takes precedence. |
@@ -128,10 +186,14 @@ new preview origin to `CORS_ORIGIN` explicitly rather than guessing a URL.
 
 ## Safe Supabase migration procedure
 
-**Current project:** the approved history-only baseline has been applied and
-read back. Do **not** rerun `migrate resolve` for these two migrations; their
-rows already exist. The real Prisma CLI status and no-op deploy check remain a
-manual step because this sandbox has no direct Supabase URL.
+**Current project:** the two approved baseline/quote history rows have been
+applied and read back. The additive migration
+`20261221000001_provider_evidence_testnet` is not present in Supabase history
+and has not been applied to application tables. Do **not** rerun `migrate
+resolve` for the first two migrations, and do not mark the additive migration
+applied. After review/approval and backup, `migrate deploy` should apply the
+third migration normally; the actual production Prisma CLI status/deploy check
+still requires direct database access.
 
 ### Procedure for a future or unbaselined database
 
@@ -140,9 +202,13 @@ manual step because this sandbox has no direct Supabase URL.
    direct URL in `DIRECT_URL`; never paste its value into documentation or shell
    history.
 2. Run `docs/prisma-schema-parity.sql` against the target and against a fresh
-   local database built from the two checked-in migrations. Stop on any
-   difference. Also inspect `public._prisma_migrations` if it exists; do not
-   update or delete existing rows to make a mismatch disappear.
+   local database built from the migration level being reviewed. The current
+   Supabase schema is intentionally still at the baseline/quote level, while
+   the checked-in Prisma schema includes the unapplied third migration; a
+   current-schema fingerprint mismatch is expected until the additive migration
+   is reviewed and applied. Stop on any unexplained difference. Also inspect
+   `public._prisma_migrations` if it exists; do not update or delete existing
+   rows to make a mismatch disappear.
 3. In an environment with Prisma engine access, from `backend`, with `DIRECT_URL`
    supplied through the secret environment, inspect status:
 
@@ -150,8 +216,10 @@ manual step because this sandbox has no direct Supabase URL.
    npx prisma migrate status
    ```
 
-4. Only after the parity and status checks pass, record the already-applied
-   schema history without executing either migration SQL file:
+4. Only for a database whose baseline and quote schema were already applied
+   manually but whose Prisma history is absent, and only after independent
+   schema/checksum review, record those two historical migrations without
+   executing their SQL:
 
    ```bash
    npx prisma migrate resolve --applied 20261220000000_init
@@ -159,14 +227,17 @@ manual step because this sandbox has no direct Supabase URL.
    npx prisma migrate status
    ```
 
-   These commands write Prisma migration-history rows; they do not recreate or
-   reapply application tables. Verify both names, the SHA-256 values listed
-   above, finished timestamps, and absence of rollback timestamps.
-5. Run `npx prisma migrate deploy` only after the status review. For an
-   already-migrated database it should report zero newly applied migrations. If
-   it attempts either migration, reports drift/checksum mismatch, or asks for a
-   reset, stop immediately. Never use `migrate reset`, `db push --force-reset`,
-   table drops, or manual checksum edits to bypass the check.
+   Do not rerun this on the current Supabase project: both history rows already
+   exist. Do not resolve/mark `20261221000001_provider_evidence_testnet` as
+   applied; it has not been run on Supabase.
+
+5. After the additive migration is reviewed, the target schema verified, a
+   backup taken, and deployment explicitly approved, run
+   `npx prisma migrate deploy`. On Supabase this should apply the third
+   migration. Stop on any attempt to reapply either historical migration,
+   drift/checksum mismatch, or reset request. Never use `migrate reset`,
+   `db push --force-reset`, table drops, or manual checksum edits to bypass the
+   check.
 
 The procedure and the SQL-equivalent history transaction were verified on
 disposable PostgreSQL databases with Prisma 7.10.1's schema engine: the exact

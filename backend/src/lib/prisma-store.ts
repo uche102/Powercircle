@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { isDemoProviderRecord, isDemoReviewRecord, isDemoVerificationRecord } from './demo-records.js';
+import { isDemoProviderRecord, isDemoReviewRecord, isDemoVerificationRecord, isTestnetDemoProviderRecord } from './demo-records.js';
 import { DomainError } from './errors.js';
+import { canUseListedCoverage, filterProvidersByLocation, normalizeServiceAreas } from './provider-coverage.js';
 import {
   assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
 } from './payment.js';
-import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import { isValidStellarAddress, normalizeStellarAmount, testnetDemoDestination } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
 } from './quotes.js';
 import { formatStellarUnits } from './xlm.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
-  Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
+  Provider, ProviderCategory, ProviderFilters, ProviderInput, ProviderProjectEvidenceInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
   VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
@@ -27,6 +28,10 @@ const categoryToDb = { Solar: 'SOLAR', 'Mini-grid': 'MINI_GRID', 'Independent Po
 const categoryFromDb = { SOLAR: 'Solar', MINI_GRID: 'Mini-grid', INDEPENDENT_POWER_PRODUCER: 'Independent Power Producer', COMMERCIAL_INDUSTRIAL: 'Commercial & Industrial', BATTERY_BACKED: 'Battery-backed' } as const;
 const verificationToDb = { 'Pending verification': 'PENDING_VERIFICATION', 'Verified (platform)': 'VERIFIED_PLATFORM', Rejected: 'REJECTED', Suspended: 'SUSPENDED' } as const;
 const verificationFromDb = { PENDING_VERIFICATION: 'Pending verification', VERIFIED_PLATFORM: 'Verified (platform)', REJECTED: 'Rejected', SUSPENDED: 'Suspended' } as const;
+const projectStatusFromDb = { DOCUMENTED: 'documented', OPERATIONAL: 'operational', COMPLETED: 'completed', ONGOING: 'ongoing', UNDER_CONSTRUCTION: 'under construction', PLANNED: 'planned', REGULATORY_RECORDED: 'regulatory-recorded' } as const;
+const projectStatusToDb = { documented: 'DOCUMENTED', operational: 'OPERATIONAL', completed: 'COMPLETED', ongoing: 'ONGOING', 'under construction': 'UNDER_CONSTRUCTION', planned: 'PLANNED', 'regulatory-recorded': 'REGULATORY_RECORDED' } as const;
+const locationPrecisionToDb = { state: 'STATE', lga: 'LGA', community: 'COMMUNITY' } as const;
+const locationPrecisionFromDb = { STATE: 'state', LGA: 'lga', COMMUNITY: 'community' } as const;
 const requestToDb = { Pending: 'PENDING', Accepted: 'ACCEPTED', Rejected: 'REJECTED', Active: 'ACTIVE', Completed: 'COMPLETED', Cancelled: 'CANCELLED' } as const;
 const requestFromDb = { PENDING: 'Pending', ACCEPTED: 'Accepted', REJECTED: 'Rejected', ACTIVE: 'Active', COMPLETED: 'Completed', CANCELLED: 'Cancelled' } as const;
 const paymentToDb = { Pending: 'PENDING', Submitted: 'SUBMITTED', 'Verification pending': 'VERIFICATION_PENDING', Verified: 'VERIFIED', Failed: 'FAILED', Refunded: 'REFUNDED', 'Demo recorded': 'DEMO_RECORDED' } as const;
@@ -34,7 +39,7 @@ const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFICATION
 
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : value;
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
-const providerInclude = { user: true, serviceAreas: true, services: { include: { plans: true } }, reviews: true } as const;
+const providerInclude = { user: true, serviceAreas: true, evidence: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
 const paymentInclude = { consumer: { include: { user: true } }, provider: { include: { serviceAreas: true } }, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
 
@@ -48,9 +53,46 @@ function userFromRecord(record: any): User {
 function planFromRecord(record: any): Plan {
   return { id: record.id, name: record.name, priceNGN: record.priceNGN, unit: record.unit, billing: record.billing, description: record.description };
 }
+function inputServiceAreaRows(areas: ProviderInput['serviceAreas']) {
+  return normalizeServiceAreas(areas).flatMap((area) => area.cities.map((city) => ({ state: area.state, city })));
+}
+function inputEvidenceRows(evidence: ProviderProjectEvidenceInput[] = []) {
+  return evidence.map((item) => ({
+    state: item.state,
+    community: item.community || null,
+    lga: item.lga || null,
+    projectName: item.projectName || null,
+    projectStatus: projectStatusToDb[(item.projectStatus ?? 'documented') as keyof typeof projectStatusToDb],
+    locationPrecision: locationPrecisionToDb[(item.locationPrecision ?? (item.community ? 'community' : item.lga ? 'lga' : 'state')) as keyof typeof locationPrecisionToDb],
+    sourceUrl: item.sourceUrl || null,
+    evidenceDate: item.evidenceDate ? new Date(item.evidenceDate) : null,
+    checkedAt: item.checkedAt ? new Date(item.checkedAt) : new Date(),
+    evidenceNote: item.evidenceNote || null,
+  }));
+}
+
 function providerFromRecord(record: any): Provider {
-  const areas = new Map<string, string[]>();
-  for (const item of record.serviceAreas ?? []) areas.set(item.state, [...(areas.get(item.state) ?? []), item.city]);
+  const areas = new Map<string, Set<string>>();
+  for (const item of record.serviceAreas ?? []) {
+    const cities = areas.get(item.state) ?? new Set<string>();
+    cities.add(item.city);
+    areas.set(item.state, cities);
+  }
+  const evidence = (record.evidence ?? []).map((item: any) => ({
+    id: item.id,
+    state: item.state,
+    community: item.community ?? undefined,
+    lga: item.lga ?? undefined,
+    projectName: item.projectName ?? undefined,
+    projectStatus: projectStatusFromDb[item.projectStatus as keyof typeof projectStatusFromDb] ?? 'documented',
+    locationPrecision: locationPrecisionFromDb[item.locationPrecision as keyof typeof locationPrecisionFromDb] ?? 'community',
+    sourceUrl: item.sourceUrl ?? undefined,
+    evidenceDate: item.evidenceDate ? iso(item.evidenceDate) : undefined,
+    checkedAt: item.checkedAt ? iso(item.checkedAt) : iso(item.createdAt),
+    evidenceNote: item.evidenceNote ?? undefined,
+    createdAt: iso(item.createdAt),
+    updatedAt: iso(item.updatedAt),
+  }));
   const services: Service[] = (record.services ?? []).map((service: any) => ({
     id: service.id, name: service.name, description: service.description,
     category: categoryFromDb[service.category as keyof typeof categoryFromDb], residential: service.residential,
@@ -63,11 +105,17 @@ function providerFromRecord(record: any): Provider {
     id: record.id, userId: record.userId, name: record.name, description: record.description,
     category: categoryFromDb[record.category as keyof typeof categoryFromDb],
     verification: verificationFromDb[record.verification as keyof typeof verificationFromDb], regulatoryNote: record.regulatoryNote,
-    serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities })), services, plans,
+    serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities: [...cities] })), evidence, services, plans,
     requirements: [...new Set(services.flatMap((service) => service.requirements))], residential: record.residential,
     commercial: record.commercial, available: record.available, stellarPublicKey: record.stellarPublicKey ?? undefined,
+    stellarNetwork: record.stellarNetwork ?? undefined,
+    stellarWalletVerified: record.stellarWalletVerified ?? false,
+    stellarWalletCheckedAt: record.stellarWalletCheckedAt ? iso(record.stellarWalletCheckedAt) : undefined,
+    headquartersState: record.headquartersState ?? undefined, headquartersCity: record.headquartersCity ?? undefined,
+    headquartersAddress: record.headquartersAddress ?? undefined, headquartersSourceUrl: record.headquartersSourceUrl ?? undefined,
+    headquartersCheckedAt: record.headquartersCheckedAt ? iso(record.headquartersCheckedAt) : undefined,
     rating: reviews.length ? Math.round((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length) * 10) / 10 : 0,
-    reviewCount: reviews.length, demo: isDemoProviderRecord(record),
+    reviewCount: reviews.length, demo: isDemoProviderRecord(record), testnetDemo: isTestnetDemoProviderRecord(record),
   };
 }
 function requestFromRecord(record: any): ConnectionRequest {
@@ -79,6 +127,9 @@ function requestFromRecord(record: any): ConnectionRequest {
     providerVerification: record.provider ? verificationFromDb[record.provider.verification as keyof typeof verificationFromDb] : undefined,
     providerHasConfirmedPrice: Boolean(record.plan && Number.isSafeInteger(record.plan.priceNGN) && record.plan.priceNGN > 0),
     providerStellarConfigured: Boolean(record.provider?.stellarPublicKey && isValidStellarAddress(record.provider.stellarPublicKey)),
+    providerStellarWalletValidated: Boolean(record.provider?.stellarNetwork === 'testnet' && record.provider?.stellarWalletVerified
+      && record.provider?.stellarWalletCheckedAt && record.provider?.stellarPublicKey && isValidStellarAddress(record.provider.stellarPublicKey)),
+    testnetDemo: record.provider ? isTestnetDemoProviderRecord(record.provider) : undefined,
     note: record.note ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
   };
 }
@@ -103,7 +154,8 @@ function sorobanInvocationFromRecord(record: any): SorobanInvocation {
 }
 function quoteFromRecord(record: any): PaymentQuote {
   return {
-    quoteId: record.quoteId, requestId: record.requestId, planId: record.planId, planName: record.planName,
+    quoteId: record.quoteId, requestId: record.requestId ?? undefined,
+    paymentType: record.paymentType === 'direct' ? 'direct' : 'request', planId: record.planId, planName: record.planName,
     consumerId: record.consumerId, consumerProfileId: record.consumerProfileId, providerId: record.providerId,
     source: record.source, destination: record.destination, amountNGN: record.amountNGN,
     ngnPerXlm: record.ngnPerXlm, amountXlm: record.amountXlm,
@@ -128,6 +180,7 @@ function paymentFromRecord(record: any): Payment {
     providerName: record.provider?.name ?? record.providerName,
     providerCategory: record.provider?.category ? categoryFromDb[record.provider.category as keyof typeof categoryFromDb] : undefined,
     providerVerification: record.provider?.verification ? verificationFromDb[record.provider.verification as keyof typeof verificationFromDb] : undefined,
+    providerTestnetDemo: record.provider ? isTestnetDemoProviderRecord(record.provider) : undefined,
     providerServiceAreas: record.provider ? providerFromRecord(record.provider).serviceAreas : undefined,
     consumerId: record.consumer.userId, providerId: record.providerId,
     amountNGN: record.amountNGN ?? null, asset: record.asset, amountAsset: record.amountAsset,
@@ -160,8 +213,16 @@ export class PrismaStore implements Store {
       providerProfile: input.role === 'provider' && input.provider ? { create: {
         name: input.provider.name, description: input.provider.description, category: categoryToDb[input.provider.category],
         regulatoryNote: input.provider.regulatoryNote, residential: input.provider.residential, commercial: input.provider.commercial,
-        available: input.provider.available, stellarPublicKey: input.provider.stellarPublicKey,
-        serviceAreas: { create: input.provider.serviceAreas.flatMap((area) => area.cities.map((city) => ({ state: area.state, city }))) },
+        available: input.provider.available,
+        // Registration cannot authorize a receiving wallet. Use the dedicated
+        // provider/admin wallet route after the account exists.
+        stellarPublicKey: null,
+        stellarNetwork: 'testnet', stellarWalletVerified: false, stellarWalletCheckedAt: null,
+        headquartersState: input.provider.headquartersState || null, headquartersCity: input.provider.headquartersCity || null,
+        headquartersAddress: input.provider.headquartersAddress || null, headquartersSourceUrl: input.provider.headquartersSourceUrl || null,
+        headquartersCheckedAt: input.provider.headquartersCheckedAt ? new Date(input.provider.headquartersCheckedAt) : null,
+        serviceAreas: { create: inputServiceAreaRows(input.provider.serviceAreas) },
+        evidence: { create: inputEvidenceRows(input.provider.evidence) },
       } } : undefined,
     } });
     if (input.role === 'provider' && input.provider) {
@@ -181,9 +242,7 @@ export class PrismaStore implements Store {
   }
   async listProviders(filters: ProviderFilters = {}): Promise<Provider[]> {
     const records = await this.db.providerProfile.findMany({ include: providerInclude, orderBy: { createdAt: 'desc' } });
-    let providers: Provider[] = records.map((record: any) => providerFromRecord(record));
-    if (filters.state) providers = providers.filter((provider) => provider.serviceAreas.some((area) => area.state === filters.state && (!filters.city || area.cities.includes(filters.city!))));
-    else if (filters.city) providers = providers.filter((provider) => provider.serviceAreas.some((area) => area.cities.includes(filters.city!)));
+    let providers: Provider[] = filterProvidersByLocation(records.map((record: any) => providerFromRecord(record)), filters);
     if (filters.category) providers = providers.filter((provider) => provider.category === filters.category);
     if (filters.availability === 'available') providers = providers.filter((provider) => provider.available);
     if (filters.availability === 'unavailable') providers = providers.filter((provider) => !provider.available);
@@ -203,15 +262,44 @@ export class PrismaStore implements Store {
   async updateProvider(userId: string, input: ProviderInput): Promise<Provider> {
     const existing = await this.db.providerProfile.findUnique({ where: { userId } });
     if (!existing) throw new DomainError('Provider profile not found.', 404);
-    await this.db.$transaction([
+    const operations = [
       this.db.providerProfile.update({ where: { id: existing.id }, data: {
         name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
-        residential: input.residential, commercial: input.commercial, available: input.available, stellarPublicKey: input.stellarPublicKey || null,
+        residential: input.residential, commercial: input.commercial, available: input.available,
+        headquartersState: input.headquartersState || null, headquartersCity: input.headquartersCity || null,
+        headquartersAddress: input.headquartersAddress || null, headquartersSourceUrl: input.headquartersSourceUrl || null,
+        headquartersCheckedAt: input.headquartersCheckedAt ? new Date(input.headquartersCheckedAt) : null,
       } }),
       this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
-      this.db.providerServiceArea.createMany({ data: input.serviceAreas.flatMap((area) => area.cities.map((city) => ({ providerId: existing.id, state: area.state, city }))) }),
-    ]);
+      this.db.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) }),
+    ];
+    if (input.evidence !== undefined) {
+      operations.push(
+        this.db.providerProjectEvidence.deleteMany({ where: { providerId: existing.id } }),
+        this.db.providerProjectEvidence.createMany({ data: inputEvidenceRows(input.evidence).map((row) => ({ ...row, providerId: existing.id })) }),
+      );
+    }
+    await this.db.$transaction(operations);
     return (await this.getProvider(existing.id))!;
+  }
+  async updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider> {
+    if (!['provider', 'admin'].includes(input.actor.role)) throw new DomainError('Only providers or administrators can manage receiving wallets.', 403);
+    const record = input.providerId
+      ? await this.db.providerProfile.findUnique({ where: { id: input.providerId } })
+      : await this.db.providerProfile.findUnique({ where: { userId: input.userId } });
+    if (!record) throw new DomainError('Provider profile not found.', 404);
+    if (input.actor.role === 'provider' && record.userId !== input.actor.id) {
+      throw new DomainError('You cannot manage another provider receiving wallet.', 403);
+    }
+    const key = (input.stellarPublicKey ?? '').trim();
+    if (key && !isValidStellarAddress(key)) throw new DomainError('Enter a valid Stellar public address.', 400);
+    if (input.stellarNetwork && input.stellarNetwork !== 'testnet') throw new DomainError('Only Stellar Testnet receiving wallets are supported.', 400);
+    const checkedAt = new Date();
+    await this.db.providerProfile.update({ where: { id: record.id }, data: {
+      stellarPublicKey: key || null, stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key), stellarWalletCheckedAt: key ? checkedAt : null,
+    } });
+    await this.addAudit(input.actor, 'provider.wallet_updated', `${record.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
+    return (await this.getProvider(record.id))!;
   }
   async createService(userId: string, input: ServiceInput): Promise<Service> {
     const provider = await this.db.providerProfile.findUnique({ where: { userId } });
@@ -263,10 +351,15 @@ export class PrismaStore implements Store {
     if (!listed.available || listed.verification !== 'Verified (platform)') throw new DomainError('This provider is not available for requests.', 409);
     if (!listed.plans.some((plan) => plan.id === input.planId)) throw new DomainError('Plan not found.', 404);
     if (!listed.services.some((service) => service.available && service.plans.some((plan) => plan.id === input.planId))) throw new DomainError('This service is currently paused.', 409);
-    if (!listed.serviceAreas.some((area) => area.state === input.state && area.cities.includes(input.city))) throw new DomainError('This provider does not serve the selected location.', 409);
+    const testnetDemo = isTestnetDemoProviderRecord(listed);
+    if (!canUseListedCoverage(listed, input.state, input.city)) throw new DomainError('This provider does not list declared service coverage for the selected location.', 409);
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
-    const record = await this.db.connectionRequest.create({ data: { consumerId: consumer.id, providerId: provider.id, planId: input.planId, state: input.state, city: input.city, address: input.address, note: input.note } });
+    const record = await this.db.connectionRequest.create({ data: {
+      consumerId: consumer.id, providerId: provider.id, planId: input.planId, state: input.state, city: input.city, address: input.address,
+      status: testnetDemo ? 'ACTIVE' : 'PENDING',
+      note: testnetDemo ? `Platform-owned Testnet demonstration only; no provider review, physical connection, or electricity delivery.${input.note ? ` ${input.note}` : ''}` : input.note,
+    } });
     const created = await this.db.connectionRequest.findUnique({ where: { id: record.id }, include: requestInclude });
     await this.addAudit(input.consumer, 'request.created', `${record.id} → ${provider.name}`);
     return requestFromRecord(created);
@@ -426,39 +519,66 @@ export class PrismaStore implements Store {
       throw error;
     }
   }
-  private async payableRequest(consumer: User, requestId: string) {
+  private async payableRequest(consumer: User, requestId: string, requireWallet = true) {
     if (consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment records.', 403);
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: { ...requestInclude, provider: { include: providerInclude } } });
     if (!record || record.consumer.userId !== consumer.id) throw new DomainError('Request not found.', 404);
     if (!['ACCEPTED', 'ACTIVE'].includes(record.status)) throw new DomainError('A request must be accepted before payment.', 409);
-    if (!record.provider.available || record.provider.verification !== 'VERIFIED_PLATFORM') {
+    const provider = providerFromRecord(record.provider);
+    if (requireWallet) assertProviderPaymentEligibility(provider, false, true);
+    else if (!record.provider.available || record.provider.verification !== 'VERIFIED_PLATFORM') {
       throw new DomainError('This provider is not onboarded and verified for payments.', 409);
     }
     assertConfirmedPlanPrice(record.plan);
     return record;
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
-    const record = await this.payableRequest(input.consumer, input.requestId);
+    const record = await this.payableRequest(input.consumer, input.requestId, false);
     const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true } });
     const payment = await this.db.payment.findUnique({ where: { id: created.id }, include: paymentInclude });
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${created.id}; no blockchain transaction`);
     return paymentFromRecord(payment);
   }
-  async createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote> {
-    const record = await this.payableRequest(input.consumer, input.requestId);
-    if (!record.provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
-    if (!isValidStellarAddress(record.provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+  async createStellarQuote(input: { consumer: User; requestId?: string; providerId?: string; planId?: string; source: string }): Promise<PaymentQuote> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment quotes.', 403);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
-    const converted = convertNgNToXlm(record.plan.priceNGN);
-    const quote: PaymentQuote = {
-      ...converted, requestId: record.id, planId: record.planId, planName: record.plan.name,
-      consumerId: input.consumer.id, consumerProfileId: record.consumerId,
-      providerId: record.providerId, source: input.source, destination: record.provider.stellarPublicKey,
-      amountNGN: record.plan.priceNGN,
-      networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
-    };
+    let quote: PaymentQuote;
+    if (input.requestId) {
+      const record = await this.payableRequest(input.consumer, input.requestId);
+      const provider = providerFromRecord(record.provider);
+      const converted = convertNgNToXlm(record.plan.priceNGN);
+      quote = {
+        ...converted, requestId: record.id, paymentType: 'request', planId: record.planId, planName: record.plan.name,
+        consumerId: input.consumer.id, consumerProfileId: record.consumerId,
+        providerId: record.providerId, source: input.source, destination: testnetDemoDestination(),
+        amountNGN: record.plan.priceNGN,
+        networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      };
+    } else {
+      if (!input.providerId || !input.planId) throw new DomainError('Direct quotations require a provider and selected plan.', 400);
+      const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
+      if (!providerRecord) throw new DomainError('Provider not found.', 404);
+      const provider = providerFromRecord(providerRecord);
+      assertProviderPaymentEligibility(provider, true, true);
+      const plan = provider.plans.find((item) => item.id === input.planId);
+      if (!plan || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
+        throw new DomainError('The selected plan is not available.', 404);
+      }
+      assertConfirmedPlanPrice(plan);
+      const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
+      if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+      const converted = convertNgNToXlm(plan.priceNGN);
+      quote = {
+        ...converted, requestId: undefined, paymentType: 'direct', planId: plan.id, planName: plan.name,
+        consumerId: input.consumer.id, consumerProfileId: consumer.id,
+        providerId: provider.id, source: input.source, destination: testnetDemoDestination(),
+        amountNGN: plan.priceNGN,
+        networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      };
+    }
     const created = await this.db.paymentQuote.create({ data: {
-      quoteId: quote.quoteId, requestId: quote.requestId, planId: quote.planId, planName: quote.planName,
+      quoteId: quote.quoteId, requestId: quote.requestId ?? null, paymentType: quote.paymentType ?? 'request',
+      planId: quote.planId, planName: quote.planName,
       consumerId: quote.consumerId, consumerProfileId: quote.consumerProfileId, providerId: quote.providerId,
       source: quote.source, destination: quote.destination, amountNGN: quote.amountNGN,
       ngnPerXlm: quote.ngnPerXlm, amountXlm: quote.amountXlm,
@@ -473,11 +593,12 @@ export class PrismaStore implements Store {
   }
   async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment> {
     const record = await this.payableRequest(input.consumer, input.requestId);
-    const quote = input.quote ?? await this.createStellarQuote(input);
+    const quote = input.quote ? await this.findStellarQuote(input.quote.quoteId) : await this.createStellarQuote(input);
+    if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
     assertQuoteNotExpired(quote);
-    if (quote.requestId !== record.id || quote.planId !== record.planId || quote.planName !== record.plan.name || quote.providerId !== record.providerId
+    if (quote.paymentType === 'direct' || quote.requestId !== record.id || quote.planId !== record.planId || quote.planName !== record.plan.name || quote.providerId !== record.providerId
       || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== record.consumerId || quote.source !== input.source
-      || quote.destination !== record.provider.stellarPublicKey || quote.amountNGN !== record.plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.amountNGN !== record.plan.priceNGN) {
       throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
     }
     const existing = await this.db.payment.findUnique({ where: { stellarQuoteId: quote.quoteId } });
@@ -490,7 +611,7 @@ export class PrismaStore implements Store {
       paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId,
       amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
       status: 'PENDING', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: new Date(quote.createdAt), stellarQuoteExpiresAt: new Date(quote.expiresAt),
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
       stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
@@ -498,25 +619,45 @@ export class PrismaStore implements Store {
     const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
     return paymentFromRecord(payment);
   }
-  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
+  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset?: string; planId?: string; quote?: PaymentQuote }): Promise<Payment> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
+    if (!input.quote) throw new DomainError('A backend NGN quotation is required before preparing a direct payment.', 409);
+    const quote = await this.findStellarQuote(input.quote.quoteId);
+    if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
+    assertQuoteNotExpired(quote);
+    if (quote.paymentType !== 'direct' || quote.requestId) {
+      throw new DomainError('A direct payment requires a direct plan quotation without a connection request.', 409);
+    }
     const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
     if (!providerRecord) throw new DomainError('Provider not found.', 404);
     const provider = providerFromRecord(providerRecord);
-    assertProviderPaymentEligibility(provider, true);
-    if (!provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
-    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    assertProviderPaymentEligibility(provider, true, true);
+    const plan = provider.plans.find((item) => item.id === (input.planId ?? quote.planId));
+    if (!plan || plan.id !== quote.planId || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
+      throw new DomainError('The selected plan is not available.', 404);
+    }
+    assertConfirmedPlanPrice(plan);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
-    normalizeStellarAmount(input.amountAsset);
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+    if (quote.consumerId !== input.consumer.id || quote.consumerProfileId !== consumer.id || quote.source !== input.source || quote.providerId !== provider.id
+      || quote.destination !== testnetDemoDestination() || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
+      throw new DomainError('The quote does not match the selected plan, consumer, source, or provider destination.', 409);
+    }
+    if (input.amountAsset && normalizeStellarAmount(input.amountAsset) !== normalizeStellarAmount(quote.amountXlm)) {
+      throw new DomainError('The XLM amount does not match the backend quotation.', 409);
+    }
+    const existing = await this.db.payment.findUnique({ where: { stellarQuoteId: quote.quoteId } });
+    if (existing) throw new DomainError('This quote has already been used to prepare a payment.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     await this.db.payment.create({ data: {
-      id: paymentId, requestId: null, planId: null, planName: null, paymentType: 'direct',
-      consumerId: consumer.id, providerId: provider.id, amountNGN: null,
-      asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
-      stellarNetworkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), stellarNetworkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      id: paymentId, requestId: null, planId: plan.id, planName: plan.name, paymentType: 'direct',
+      consumerId: consumer.id, providerId: provider.id, amountNGN: plan.priceNGN,
+      asset: 'XLM', amountAsset: quote.amountXlm, status: 'PENDING', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
+      stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: new Date(quote.createdAt), stellarQuoteExpiresAt: new Date(quote.expiresAt),
+      stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
+      stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
     } });
     const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
     return paymentFromRecord(payment);

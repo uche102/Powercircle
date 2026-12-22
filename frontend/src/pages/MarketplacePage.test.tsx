@@ -53,6 +53,15 @@ describe('MarketplacePage demo propagation', () => {
     expect(container.textContent).toContain('not regulatory licensing or independent verification');
   });
 
+  it('provides state, LGA, community, and project-status discovery controls', async () => {
+    await act(async () => { root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>); });
+    expect(container.querySelector('#evidence-state')).not.toBeNull();
+    expect(container.querySelector('#evidence-lga')).not.toBeNull();
+    expect(container.querySelector('#evidence-community')).not.toBeNull();
+    expect(container.querySelector('#project-status')).not.toBeNull();
+    expect(container.textContent).toContain('Evidence ≠ availability ≠ verification ≠ payment eligibility');
+  });
+
   it('carries the Demo Provider label into the comparison table', async () => {
     await act(async () => {
       root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>);

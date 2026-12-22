@@ -26,6 +26,22 @@ function server() {
   return new Horizon.Server(horizonUrl);
 }
 
+export const TESTNET_DEMO_RECEIVER = 'GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2';
+
+/** Shared recipient is server-only; it can never be selected by a browser. */
+export function assertTestnetDemoEnabled(enabled: boolean): void {
+  if (!enabled) throw new DomainError('Shared demonstration payments are available only on Stellar Testnet.', 503);
+}
+
+export function testnetDemoDestination(): string {
+  assertTestnetDemoEnabled(stellarConfig.enabled);
+  const destination = (process.env.STELLAR_TESTNET_DEMO_RECEIVER || TESTNET_DEMO_RECEIVER).trim();
+  if (!isValidStellarAddress(destination) || destination !== TESTNET_DEMO_RECEIVER) {
+    throw new DomainError('STELLAR_TESTNET_DEMO_RECEIVER must be the configured PowerCircle Testnet demonstration wallet.', 503);
+  }
+  return destination;
+}
+
 export function isValidStellarAddress(address: string) {
   try { Keypair.fromPublicKey(address); return true; } catch { return false; }
 }
@@ -47,20 +63,22 @@ function canonicalAmountMatches(actual: string, expected: string): boolean {
 
 function validatePaymentRouting(payment: Payment) {
   if (payment.demo || payment.network !== 'testnet' || payment.asset !== 'XLM') throw new DomainError('This record is not an optional Stellar Testnet XLM payment.', 409);
-  if (payment.paymentType === 'direct' && (payment.requestId || payment.planId || payment.planName || payment.amountNGN != null
-    || payment.stellarQuoteId || payment.stellarQuoteCreatedAt || payment.stellarQuoteExpiresAt
-    || payment.stellarQuotedXlm || payment.stellarNgNPerXlm)) {
-    throw new DomainError('Direct payments cannot contain a request/plan snapshot, naira amount, or NGN quote.', 409);
+  const hasQuoteSnapshot = Boolean(payment.stellarQuoteId || payment.stellarQuoteCreatedAt || payment.stellarQuoteExpiresAt
+    || payment.stellarQuotedXlm || payment.stellarNgNPerXlm);
+  const legacyDirectSubmission = payment.paymentType === 'direct' && !payment.stellarQuoteId && Boolean(payment.stellarTxHash);
+  if (payment.paymentType === 'direct' && payment.requestId) {
+    throw new DomainError('A direct payment cannot contain a connection request ID.', 409);
+  }
+  if (payment.paymentType === 'direct' && !legacyDirectSubmission
+    && (!payment.planId || !payment.planName || payment.amountNGN == null || !hasQuoteSnapshot)) {
+    throw new DomainError('A new direct payment requires a plan and complete backend NGN quotation.', 409);
   }
   if (payment.paymentType !== 'direct' && !payment.requestId) {
     throw new DomainError('Request-linked payments require their original request ID.', 409);
   }
   // Quoted payments are bound for the whole lifecycle. Expiry is enforced by
   // the submission route, not by reconciliation of an existing chain hash.
-  if (payment.paymentType !== 'direct' && (payment.stellarQuoteId || payment.stellarQuotedXlm
-    || payment.stellarNgNPerXlm || payment.stellarQuoteExpiresAt)) {
-    assertQuoteMatchesPayment(payment, { enforceExpiry: false });
-  }
+  if (hasQuoteSnapshot) assertQuoteMatchesPayment(payment, { enforceExpiry: false });
   if (!payment.stellarSource || !payment.stellarDestination || !payment.stellarMemo) throw new DomainError('Payment is missing Stellar routing details.', 409);
   validateAddress(payment.stellarSource, 'Consumer address');
   validateAddress(payment.stellarDestination, 'Provider address');
@@ -78,7 +96,10 @@ function validHash(value: string) {
 
 export async function prepareStellarPayment(payment: Payment, horizon: Horizon.Server = server()) {
   validatePaymentRouting(payment);
-  if (payment.paymentType !== 'direct' && payment.stellarQuoteId) {
+  if (payment.paymentType === 'direct' && !payment.stellarQuoteId) {
+    throw new DomainError('Prepare a direct payment from a backend NGN quotation.', 409);
+  }
+  if (payment.stellarQuoteId) {
     assertQuoteMatchesPayment(payment, { quoteId: payment.stellarQuoteId });
   }
   let account;

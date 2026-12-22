@@ -2,8 +2,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Keypair } from '@stellar/stellar-sdk';
+import { DemoStore } from '../lib/demo-store';
 import { DomainError } from '../lib/errors';
 import { PrismaStore } from '../lib/prisma-store';
+import type { Store } from '../types';
 import { createApiRouter } from './api';
 
 const createdAt = new Date('2026-01-01T00:00:00.000Z');
@@ -69,7 +72,7 @@ function makeStore(records = [demoRecord, realRecord]) {
 
 let server: Server | undefined;
 
-async function startApi(store: PrismaStore): Promise<string> {
+async function startApi(store: Store): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use('/api', createApiRouter(store));
@@ -89,7 +92,113 @@ afterEach(async () => {
   server = undefined;
 });
 
+describe('PostgreSQL authentication routes', () => {
+  it('registers and signs in consumers and providers with hashed passwords; restricts demo and admin registration', async () => {
+    const records: any[] = [];
+    let sequence = 0;
+    const postgres = new PrismaStore({
+      user: {
+        findUnique: vi.fn(({ where }: { where: { email?: string; id?: string } }) => Promise.resolve(
+          records.find((record) => where.email ? record.email === where.email : record.id === where.id) ?? null,
+        )),
+
+        create: vi.fn(({ data }: { data: any }) => {
+          sequence += 1;
+          const id = `postgres-user-${sequence}`;
+          const record = {
+            id, name: data.name, email: data.email, passwordHash: data.passwordHash, role: data.role,
+            createdAt: new Date().toISOString(),
+            consumerProfile: data.consumerProfile ? { id: `consumer-${sequence}`, userId: id, ...data.consumerProfile.create } : null,
+            providerProfile: data.providerProfile ? { id: `provider-${sequence}`, userId: id } : null,
+          };
+          records.push(record);
+          return Promise.resolve(record);
+        }),
+      },
+      providerProfile: { findUnique: vi.fn(({ where }: { where: { userId?: string } }) => Promise.resolve(
+        records.find((record) => record.id === where.userId)?.providerProfile ?? null,
+      )) },
+      verificationRecord: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const baseUrl = await startApi(postgres);
+    const consumerResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'DB Consumer', email: 'consumer@postgres.example', password: 'secure consumer password', role: 'consumer', state: 'Lagos', city: 'Ikeja' }),
+    });
+    expect(consumerResponse.status).toBe(201);
+    expect(records[0].passwordHash).toMatch(/^scrypt:/);
+    const consumerLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'consumer@postgres.example', password: 'secure consumer password' }),
+    });
+    expect(consumerLogin.status).toBe(200);
+    expect((await consumerLogin.json()).user.role).toBe('consumer');
+
+    const providerResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'DB Provider', email: 'provider@postgres.example', password: 'secure provider password', role: 'provider',
+        provider: { name: 'DB Provider', description: 'A provider profile for Postgres auth regression.', category: 'Solar',
+          serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+          available: true, regulatoryNote: 'Awaiting platform review.' },
+      }),
+    });
+    expect(providerResponse.status).toBe(201);
+    expect(records[1].passwordHash).toMatch(/^scrypt:/);
+    const providerLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'provider@postgres.example', password: 'secure provider password' }),
+    });
+    expect(providerLogin.status).toBe(200);
+    expect((await providerLogin.json()).user.role).toBe('provider');
+
+    const demo = await fetch(`${baseUrl}/auth/demo/consumer`, { method: 'POST' });
+    expect(demo.status).toBe(404);
+    const admin = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Admin', email: 'admin@postgres.example', password: 'secure admin password', role: 'admin' }),
+    });
+    expect(admin.status).toBe(400);
+  });
+});
+
 describe('PostgreSQL demo provider propagation', () => {
+  it('discards forged receiving keys from provider registration and ordinary profile updates', async () => {
+    const store = new DemoStore();
+    const baseUrl = await startApi(store);
+    const forgedRegistrationKey = Keypair.random().publicKey();
+    const register = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'New Provider', email: 'forged-wallet@example.com', password: 'correct horse battery', role: 'provider',
+        provider: {
+          name: 'New Provider', description: 'A newly registered provider profile.', category: 'Solar',
+          serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+          available: true, regulatoryNote: 'Awaiting platform document review.', stellarPublicKey: forgedRegistrationKey,
+        },
+      }),
+    });
+    expect(register.status).toBe(201);
+    const registration = await register.json();
+    const created = await store.getProviderByUser(registration.user.id);
+    expect(created?.stellarPublicKey).toBeUndefined();
+    expect(created?.stellarWalletVerified).toBeFalsy();
+
+    const forgedProfileKey = Keypair.random().publicKey();
+    const profileUpdate = await fetch(`${baseUrl}/provider/me`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${registration.token}` },
+      body: JSON.stringify({
+        name: 'New Provider Updated', description: 'Updated provider profile description.', category: 'Solar',
+        serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+        available: true, regulatoryNote: 'Awaiting platform document review.', stellarPublicKey: forgedProfileKey,
+      }),
+    });
+    expect(profileUpdate.status).toBe(200);
+    const afterProfileUpdate = await store.getProviderByUser(registration.user.id);
+    expect(afterProfileUpdate?.stellarPublicKey).toBeUndefined();
+    expect(afterProfileUpdate?.stellarWalletVerified).toBeFalsy();
+  });
   it('carries demo provider, review, and verification flags through the API without losing relationships', async () => {
     const store = makeStore();
     const baseUrl = await startApi(store);
@@ -135,6 +244,31 @@ describe('PostgreSQL demo provider propagation', () => {
     expect(body.providers[0].demo).toBe(false);
     expect(body.providers[0].available).toBe(false);
     expect(body.providers[0].verification).toBe('Pending verification');
+  });
+
+  it('exposes evidence filters without turning evidence into declared request coverage', async () => {
+    const evidenceRecord = {
+      ...realRecord,
+      id: 'provider-real-evidence', available: false, verification: 'PENDING_VERIFICATION',
+      serviceAreas: [{ id: 'area-declared', providerId: 'provider-real-evidence', state: 'Nasarawa', city: 'Declared city' }],
+      evidence: [{
+        id: 'evidence-planned', providerId: 'provider-real-evidence', state: 'Nasarawa', community: 'Planned community', lga: 'Doma',
+        projectName: 'Proposed mini-grid', projectStatus: 'PLANNED', locationPrecision: 'COMMUNITY',
+        sourceUrl: 'https://example.com/planned', evidenceDate: createdAt, checkedAt: createdAt, createdAt, updatedAt: createdAt,
+      }],
+    };
+    const store = makeStore([evidenceRecord]);
+    const baseUrl = await startApi(store);
+    const planned = await (await fetch(`${baseUrl}/providers?evidenceState=Nasarawa&lga=Doma&community=Planned&projectStatus=planned`)).json();
+    expect(planned.providers).toHaveLength(1);
+    expect(planned.providers[0].evidence[0]).toEqual(expect.objectContaining({
+      community: 'Planned community', lga: 'Doma', projectStatus: 'planned', projectName: 'Proposed mini-grid',
+    }));
+    expect(planned.providers[0].paymentEligible).toBe(false);
+    const requestAndEvidence = await (await fetch(`${baseUrl}/providers?state=Nasarawa&city=Kiguna&lga=Doma`)).json();
+    expect(requestAndEvidence.providers).toHaveLength(0);
+    const operational = await (await fetch(`${baseUrl}/providers?projectStatus=operational`)).json();
+    expect(operational.providers).toHaveLength(0);
   });
 
   it('keeps regular PostgreSQL providers and reviews non-demo and preserves their relationships', async () => {

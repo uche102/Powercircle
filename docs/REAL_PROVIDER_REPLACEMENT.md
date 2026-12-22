@@ -4,6 +4,8 @@ Date: 2026-12-21
 Target: Supabase project `ngvkliswentffqgngtxr` only
 Scope: the six provider profiles that previously used the fictional `demo-provider-*` listing IDs.
 
+> **Current follow-up:** `20261221000001_provider_evidence_testnet` is checked in but has **not** been applied to Supabase. The production readback below is the pre-migration state; the additive migration and its local validation are documented separately. No production application-table write, deployment, or Stellar transaction was performed in this follow-up.
+
 ## Replacement inventory
 
 All six profiles now have `available = false`, `verification = PENDING_VERIFICATION`, and `stellarPublicKey = NULL`. They are presented as **Not yet onboarded** and **Not verified by PowerCircle**. No company, project, IFC, Norfund, or NERC material is represented as PowerCircle onboarding, verification, or partnership.
@@ -40,6 +42,7 @@ These are documented project locations, not confirmed PowerCircle service covera
 
 - Locations: Benue, Adamawa, Niger, Akwa Ibom, and Ondo; the cited IFC source does not name the individual communities, so those rows are explicitly marked unspecified.
 - IFC ESRS: https://disclosures.ifc.org/project-detail/ESRS/50862/prado_dares (published 2025-09-30; updated 2026-04-02).
+- Headquarters: Abuja, FCT, as city-level entity metadata only. No street address is inferred, and headquarters is not project or service coverage.
 - DARES announcement: https://www.ifc.org/en/pressroom/2026/ifc-and-norfund-expand-energy-access-for-homes-and-businesses-in-underserved-commu (published 2026-04-29).
 
 ### PriVida Power Limited
@@ -94,15 +97,15 @@ The zero-database in-memory demo remains a separate, explicitly labeled fictiona
 
 - Marketplace cards and provider details show **Contact provider for pricing** when no plan exists. No tariff, subscription price, capacity, customer count, phone number, email address, wallet address, partnership, or purchasable plan was invented.
 - Request creation already requires an available, platform-verified provider and a selected plan.
-- Request responses use the selected plan's positive-price status and a valid configured receiving wallet; demo and PostgreSQL fallback metadata follow the same rules.
-- Request-linked quote/payment preparation now re-checks provider onboarding/verification, a positive stored plan price, and the configured receiving wallet.
-- Direct payment initiation requires an onboarded/verified provider, at least one confirmed positive plan price, and a valid configured receiving wallet. The UI and backend block unpriced or unonboarded providers.
+- Request responses use the selected plan's positive-price status and an authorized Testnet public-key registration; demo and PostgreSQL fallback metadata follow the same rules. Wallet registration validates public-key format and Testnet configuration, not independent ownership.
+- Request-linked quote/payment preparation now re-checks provider onboarding/verification, a positive stored plan price, and the authorized receiving wallet.
+- Direct payment initiation requires an onboarded/verified provider, a selected confirmed plan, a backend NGN quotation, and an authorized receiving wallet. Registration and ordinary profile forms cannot set a receiving key; only the provider/admin wallet route can update it. The UI and backend block unpriced or unonboarded providers.
 - Existing request/payment metadata lets request cards hide payment controls when current prerequisites are missing. Historical payment reconciliation remains available so existing payment history is not erased or blocked.
 - Reviews are restricted to onboarded, platform-verified providers; the review form is hidden for the six unonboarded listings. Providers, reviews, and verification history created in the in-memory demo inherit fictional-demo labels.
 
 ## Integrity and readback
 
-Final target-project counts:
+These are the read-only production counts before the new additive migration; they are not a claim that the migration has been deployed:
 
 | Table | Rows |
 |---|---:|
@@ -127,8 +130,8 @@ Final target-project counts:
 - All six provider profiles join to exactly one retained provider user; the unrelated consumer profile remains present.
 - Orphan checks returned zero for provider areas, services, plans, verification records, reviews, requests, subscriptions, payments, quotes, and provider-user joins.
 - Checks for old provider/service/plan/review/verification/request/subscription/payment/quote IDs returned zero.
-- Migration history remains two finished, non-rolled-back rows: `20261220000000_init` checksum `e33b6651ed1a31b2d02a607c84e246e2d7fb6512130071d9708fd03a4ef269cb`; `20261221000000_add_ngn_quotes` checksum `615f78f6e4c5750f45e89c10aec6a63f85cb995d2a1c1ce82d2f46195d00dbd3`.
-- No schema or migration-history changes were made.
+- Production migration history still contains the two previously recorded dashboard records, `powercircle_baseline_20261220000000` and `powercircle_ngn_quotes_20261221000000`. The corresponding checked-in baseline/quote checksums remain `e33b6651ed1a31b2d02a607c84e246e2d7fb6512130071d9708fd03a4ef269cb` and `615f78f6e4c5750f45e89c10aec6a63f85cb995d2a1c1ce82d2f46195d00dbd3`.
+- The new additive migration is not applied to Supabase and must not be marked applied with `migrate resolve`. Apply it only through the reviewed migration procedure after backup, schema/status checks, and deployment review.
 
 ## Source limitations requiring follow-up
 
@@ -137,12 +140,14 @@ Final target-project counts:
 - **GVE and Husk:** the sources contain historical, ongoing, project-specific, and regulatory information; they do not establish current state-wide coverage or PowerCircle verification. Husk’s IFC excerpt does not unambiguously assign Sabongida or Rukibi to a state, so those sites were not used for state coverage.
 - No provider has been represented as partnered with PowerCircle.
 
-## Validation performed
+## Validation performed for the additive follow-up
 
-- Backend: 11 test files, 88 tests passed.
-- Frontend: 5 test files, 37 tests passed.
-- Backend and frontend `tsc --noEmit` typechecks passed.
-- Root `npm run build` passed, including the frontend Vite production build.
-- `git diff --check` passed.
+- Fresh disposable PostgreSQL: all three checked-in migrations applied via Prisma with no edited or failed migration diagnosis.
+- Legacy-shaped disposable PostgreSQL: Prisma applied the first two migrations, then the 39-row legacy fixture, then the new additive migration. Readback confirmed 39 evidence rows, 39 preserved service areas, zero real-provider wallets, and one isolated demo. An initial helper diagnosed history with only the last migration directory, producing a misleading `migrationsDirectoryIsBehind`; rerunning diagnosis with the complete checked-in migration directory returned no edited or failed migrations and no history discrepancy.
+- Production Supabase was queried read-only. It still has 39 legacy service-area rows and has not received the additive evidence migration or any application-table writes in this follow-up.
+- Backend: 13 test files, 99 tests passed (including PrismaStore availability persistence and forged wallet-key registration/profile regression coverage). Frontend: 5 test files, 42 tests passed. Backend/frontend typechecks passed; root production build passed.
+- PaymentQuote parity was checked against the migrated disposable database: all 17 columns, nullable `requestId`, defaulted `paymentType`, and all three expected indexes match the Prisma model/migrations.
+- Final additive-migration SHA-256: `d60f021246373d3f5df320a201758fb237f9bdc0cef340fd9be1f0968af27ad0`.
+- `git diff --check` passed; the full current diff still needs final review.
 
-The UI source registry is `frontend/src/lib/publicProviderSources.ts`; provider details render the same source URLs, dates, and caveats.
+The UI source registry is `frontend/src/lib/publicProviderSources.ts`; provider details render the same source URLs, dates, and caveats. Source evidence, declared request coverage, onboarding, verification, and payment eligibility remain distinct concepts.

@@ -8,12 +8,38 @@ const stellarAmount = z.string().min(1).max(30).refine((value) => {
 }, 'Enter a positive XLM amount with at most seven decimal places and within the network limit.');
 
 export const categorySchema = z.enum(['Solar', 'Mini-grid', 'Independent Power Producer', 'Commercial & Industrial', 'Battery-backed']);
-export const serviceAreaSchema = z.object({ state: z.string().min(2).max(80), cities: z.array(z.string().min(2).max(80)).min(1).max(30) });
+export const projectStatusSchema = z.enum(['documented', 'operational', 'completed', 'ongoing', 'under construction', 'planned', 'regulatory-recorded']);
+const optionalEvidenceText = (max: number) => z.string().max(max).optional().or(z.literal(''));
+export const providerEvidenceSchema = z.object({
+  state: z.string().min(2).max(80),
+  community: optionalEvidenceText(160),
+  lga: optionalEvidenceText(80),
+  projectName: optionalEvidenceText(200),
+  projectStatus: projectStatusSchema.optional(),
+  locationPrecision: z.enum(['state', 'lga', 'community']).optional(),
+  sourceUrl: z.string().url().max(2000).optional().or(z.literal('')),
+  evidenceDate: z.string().datetime().optional().or(z.literal('')),
+  checkedAt: z.string().datetime().optional().or(z.literal('')),
+  evidenceNote: optionalEvidenceText(1000),
+});
+export const serviceAreaSchema = z.object({
+  state: z.string().min(2).max(80),
+  cities: z.array(z.string().min(2).max(160)).min(1).max(100),
+});
 export const providerInputSchema = z.object({
   name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
-  serviceAreas: z.array(serviceAreaSchema).min(1).max(50), residential: z.boolean(), commercial: z.boolean(),
-  available: z.boolean(), regulatoryNote: z.string().min(10).max(1000), stellarPublicKey: z.string().max(100).optional().or(z.literal('')).refine((value) => !value || isValidStellarAddress(value), 'Enter a valid Stellar public address or leave it blank.'),
+  serviceAreas: z.array(serviceAreaSchema).min(1).max(50),
+  evidence: z.array(providerEvidenceSchema).max(200).optional(),
+  residential: z.boolean(), commercial: z.boolean(),
+  available: z.boolean(), regulatoryNote: z.string().min(10).max(1000),
+  headquartersState: optionalEvidenceText(80), headquartersCity: optionalEvidenceText(160), headquartersAddress: optionalEvidenceText(300),
+  headquartersSourceUrl: z.string().url().max(2000).optional().or(z.literal('')),
+  headquartersCheckedAt: z.string().datetime().optional().or(z.literal('')),
 });
+export const providerWalletSchema = z.object({
+  stellarPublicKey: z.string().max(100).refine((value) => !value || isValidStellarAddress(value), 'Enter a valid Stellar public address or leave it blank to unregister it.'),
+  stellarNetwork: z.literal('testnet'),
+}).strict();
 export const serviceInputSchema = z.object({
   name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
   residential: z.boolean(), commercial: z.boolean(), available: z.boolean(), requirements: z.array(z.string().min(2).max(200)).max(30),
@@ -36,15 +62,27 @@ export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), c
 export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });
 export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
 export const stellarQuoteSchema = z.object({
-  requestId: z.string().min(1),
+  requestId: z.string().min(1).optional(),
+  providerId: z.string().min(1).optional(),
+  planId: z.string().min(1).optional(),
   source: stellarAddress,
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  if (Boolean(value.requestId) === Boolean(value.providerId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide exactly one of requestId or providerId.' });
+  }
+  if (value.providerId && !value.planId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct quotation requires a selected plan.' });
+  }
+  if (value.requestId && (value.providerId || value.planId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Request quotations cannot include a direct provider or plan.' });
+  }
+});
 export const stellarPrepareSchema = z.object({
   requestId: z.string().min(1).optional(),
   providerId: z.string().min(1).optional(),
+  planId: z.string().min(1).optional(),
   source: stellarAddress,
-  // Direct payments still use an explicit amount. Request-linked amounts are
-  // calculated by the backend quote; the field remains optional for older clients.
+  // The backend always derives the XLM amount from a persisted NGN quote.
   amountAsset: stellarAmount.optional(),
   quoteId: z.string().min(1).max(100).optional(),
   paymentId: z.string().min(1).optional(),
@@ -54,11 +92,14 @@ export const stellarPrepareSchema = z.object({
   if (Boolean(value.requestId) === Boolean(value.providerId)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide exactly one of requestId or providerId.' });
   }
-  if (value.providerId && !value.amountAsset) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct Testnet payment requires an XLM amount.' });
+  if (value.providerId && !value.planId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct Testnet payment requires a selected plan.' });
   }
-  if (value.providerId && value.quoteId) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Direct Testnet payments do not use an NGN quotation.' });
+  if (value.providerId && !value.quoteId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct Testnet payment requires a backend NGN quotation.' });
+  }
+  if (value.requestId && value.planId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Request payments cannot include a direct plan selection.' });
   }
 });
 export const stellarSubmitSchema = z.object({

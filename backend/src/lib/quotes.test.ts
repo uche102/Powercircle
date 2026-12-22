@@ -89,6 +89,7 @@ describe('quote binding and expiry', () => {
     expect(() => assertQuotePaymentMatches(q, { ...p, planId: 'plan-other' })).toThrow('does not match');
     expect(() => assertQuotePaymentMatches(q, { ...p, stellarQuoteExpiresAt: new Date(NOW + 1).toISOString() })).toThrow('does not match');
     expect(() => assertQuoteMatchesPayment({ ...p, stellarActualXlm: '1.0000000' }, {}, NOW)).toThrow('submitted XLM');
+    expect(() => assertQuoteMatchesPayment({ ...p, amountNGN: 2000 }, {}, NOW)).toThrow('NGN amount');
   });
 
   it('rejects malformed quotation timestamps', () => {

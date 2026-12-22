@@ -1,19 +1,64 @@
 import type { PaymentStatus } from '../types.js';
 import { DomainError } from './errors.js';
+import { isValidStellarAddress } from './stellar.js';
 
 export interface PaymentProviderEligibility {
+  id?: string;
+  testnetDemo?: boolean;
+  stellarPublicKey?: string;
+  stellarNetwork?: string;
+  stellarWalletVerified?: boolean;
+  stellarWalletCheckedAt?: string;
   available: boolean;
   verification: string;
   plans: ReadonlyArray<{ priceNGN: number }>;
 }
 
-/** Payment initiation requires an onboarded, platform-verified provider. */
-export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false): void {
+export interface PaymentEligibilitySummary {
+  eligible: boolean;
+  reason: string;
+}
+
+function walletValidationProblem(provider: PaymentProviderEligibility): string | undefined {
+  if (!provider.stellarPublicKey) return 'No provider Testnet receiving wallet is configured.';
+  if (!isValidStellarAddress(provider.stellarPublicKey)) return 'The provider receiving wallet is not a valid Stellar public key.';
+  if (provider.stellarNetwork !== 'testnet') return 'The provider receiving wallet network is not confirmed as Stellar Testnet.';
+  if (provider.stellarWalletVerified !== true || !provider.stellarWalletCheckedAt) {
+    return 'The provider receiving wallet has not completed authorized Testnet validation.';
+  }
+  return undefined;
+}
+
+/** A display/audit summary, separate from the actual preparation guards. */
+export function paymentEligibilitySummary(provider: PaymentProviderEligibility, sharedTestnetDestination = false): PaymentEligibilitySummary {
+  if (!provider.available) return { eligible: false, reason: 'Not onboarded for PowerCircle requests or payments.' };
+  if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };
+  if (!provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
+    return { eligible: false, reason: 'No confirmed positive plan price.' };
+  }
+  if (!sharedTestnetDestination) {
+    const walletProblem = walletValidationProblem(provider);
+    if (walletProblem) return { eligible: false, reason: walletProblem };
+  } else {
+    return { eligible: true, reason: 'Testnet demonstration only: payment goes to PowerCircle’s shared demonstration wallet; this is not electricity delivery or NGN settlement.' };
+  }
+  return { eligible: true, reason: 'Testnet payment preparation is enabled; this is not electricity delivery or NGN settlement.' };
+}
+
+/** Payment initiation enforces onboarding, verification, pricing, and the selected backend routing mode. */
+export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false, sharedTestnetDestination = false): void {
   if (!provider.available || provider.verification !== 'Verified (platform)') {
     throw new DomainError('This provider is not onboarded and verified for payments.', 409);
   }
   if (requireConfirmedPrice && !provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     throw new DomainError('Contact provider for pricing. A confirmed positive plan price is required before payment.', 409);
+  }
+  // In the explicitly Testnet-only shared-recipient flow, a provider's own
+  // Stellar wallet is neither needed nor used. Other verification/availability
+  // and confirmed-price guards above remain unchanged.
+  if (!sharedTestnetDestination) {
+    const walletProblem = walletValidationProblem(provider);
+    if (walletProblem) throw new DomainError(walletProblem, 409);
   }
 }
 

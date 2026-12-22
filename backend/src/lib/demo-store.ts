@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
+import { DEMO_PROVIDERS, DEMO_REVIEWS, TESTNET_DEMO_PROVIDER } from './demo-data.js';
 import { DomainError } from './errors.js';
+import { isTestnetDemoProviderRecord, TESTNET_DEMO_PROVIDER_USER_ID } from './demo-records.js';
+import { canUseListedCoverage, filterProvidersByLocation, normalizeServiceAreas } from './provider-coverage.js';
 import {
   assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
 } from './payment.js';
-import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import { isValidStellarAddress, normalizeStellarAmount, testnetDemoDestination } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
 } from './quotes.js';
 import { formatStellarUnits } from './xlm.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
-  Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
+  Provider, ProviderFilters, ProviderInput, ProviderProjectEvidence, ProviderProjectEvidenceInput, RequestStatus, Review, Service, ServiceInput,
   Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
   SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
@@ -26,6 +28,15 @@ const clone = <T>(value: T): T => structuredClone(value);
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID()}`;
 const publicUser = ({ passwordHash: _passwordHash, ...user }: StoredUser): User => clone(user);
+
+function demoEvidence(input: ProviderProjectEvidenceInput[] = []): ProviderProjectEvidence[] {
+  const timestamp = now();
+  return input.map((item) => ({
+    ...clone(item), id: id('evidence'), projectStatus: item.projectStatus ?? 'documented',
+    locationPrecision: item.locationPrecision ?? (item.community ? 'community' : item.lga ? 'lga' : 'state'),
+    checkedAt: item.checkedAt ?? timestamp, createdAt: timestamp, updatedAt: timestamp,
+  }));
+}
 
 function flatten(provider: Provider) {
   provider.plans = provider.services.flatMap((service) => service.plans);
@@ -63,6 +74,11 @@ export class DemoStore implements Store {
       addUser({ id: provider.userId, name: provider.name, email: `${provider.id.replace('demo-provider-', '')}@demo.powercircle`, passwordHash: '', role: 'provider', providerId: provider.id, createdAt: '2026-01-05T09:00:00.000Z' });
       this.verificationRecords.push({ id: `demo-verification-${provider.id}`, providerId: provider.id, status: provider.verification, note: provider.regulatoryNote, documents: [{ name: 'DEMONSTRATION document', type: 'demo' }], reviewer: 'demo-admin', demo: true, createdAt: '2026-01-06T09:00:00.000Z' });
     }
+    const testnetProvider = clone(TESTNET_DEMO_PROVIDER);
+    flatten(testnetProvider);
+    this.providers.set(testnetProvider.id, testnetProvider);
+    addUser({ id: TESTNET_DEMO_PROVIDER_USER_ID, name: testnetProvider.name, email: 'powercircle-testnet@demo.powercircle', passwordHash: '', role: 'provider', providerId: testnetProvider.id, createdAt: '2026-01-05T09:00:00.000Z' });
+    this.verificationRecords.push({ id: 'demo-verification-powercircle-testnet', providerId: testnetProvider.id, status: 'Verified (platform)', note: testnetProvider.regulatoryNote, documents: [{ name: 'Testnet demonstration configuration', type: 'testnet-demo' }], reviewer: 'demo-admin', demo: true, createdAt: '2026-01-06T09:00:00.000Z' });
     const pending: ConnectionRequest = {
       id: 'demo-request-pending', consumerId: 'demo-consumer', consumerName: 'Ada Demo Consumer',
       providerId: 'demo-provider-greengrid', providerName: 'GreenGrid Demo', planId: 'demo-plan-greengrid-monthly', planName: 'Home monthly plan',
@@ -90,7 +106,8 @@ export class DemoStore implements Store {
     const user: StoredUser = { id: userId, name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: input.role, state: input.state, city: input.city, createdAt: now() };
     if (input.role === 'provider') {
       if (!input.provider) throw new DomainError('Provider profile details are required.', 400);
-      const provider: Provider = { id: id('provider'), userId, ...clone(input.provider), verification: 'Pending verification', services: [], plans: [], requirements: [], rating: 0, reviewCount: 0, demo: true };
+      const { stellarPublicKey: _profileWallet, ...profileInput } = clone(input.provider) as ProviderInput & { stellarPublicKey?: string };
+      const provider: Provider = { id: id('provider'), userId, ...profileInput, serviceAreas: normalizeServiceAreas(input.provider.serviceAreas), evidence: demoEvidence(input.provider.evidence), verification: 'Pending verification', services: [], plans: [], requirements: [], rating: 0, reviewCount: 0, demo: true };
       flatten(provider);
       this.providers.set(provider.id, provider);
       user.providerId = provider.id;
@@ -107,9 +124,7 @@ export class DemoStore implements Store {
     return publicUser(user);
   }
   async listProviders(filters: ProviderFilters = {}): Promise<Provider[]> {
-    let result = [...this.providers.values()];
-    if (filters.state) result = result.filter((provider) => provider.serviceAreas.some((area) => area.state === filters.state && (!filters.city || area.cities.includes(filters.city!))));
-    else if (filters.city) result = result.filter((provider) => provider.serviceAreas.some((area) => area.cities.includes(filters.city!)));
+    let result = filterProvidersByLocation([...this.providers.values()], filters);
     if (filters.category) result = result.filter((provider) => provider.category === filters.category);
     if (filters.availability === 'available') result = result.filter((provider) => provider.available);
     if (filters.availability === 'unavailable') result = result.filter((provider) => !provider.available);
@@ -129,9 +144,29 @@ export class DemoStore implements Store {
   async updateProvider(userId: string, input: ProviderInput): Promise<Provider> {
     const provider = [...this.providers.values()].find((item) => item.userId === userId);
     if (!provider) throw new DomainError('Provider profile not found.', 404);
-    Object.assign(provider, clone(input));
+    // Profile edits never rotate or clear a receiving wallet. Wallet changes
+    // have their own authorized, audited route and reset validation explicitly.
+    const { evidence, stellarPublicKey: _profileWallet, ...profile } = clone(input) as ProviderInput & { stellarPublicKey?: string };
+    Object.assign(provider, profile, { serviceAreas: normalizeServiceAreas(input.serviceAreas) });
+    if (evidence !== undefined) provider.evidence = demoEvidence(evidence);
     flatten(provider);
     await this.addAudit(await this.findUserById(userId), 'provider.profile_updated', provider.name);
+    return clone(provider);
+  }
+  async updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider> {
+    if (!['provider', 'admin'].includes(input.actor.role)) throw new DomainError('Only providers or administrators can manage receiving wallets.', 403);
+    const provider = input.providerId ? this.providers.get(input.providerId) : [...this.providers.values()].find((item) => item.userId === input.userId);
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    if (input.actor.role === 'provider' && provider.userId !== input.actor.id) {
+      throw new DomainError('You cannot manage another provider receiving wallet.', 403);
+    }
+    const key = (input.stellarPublicKey ?? '').trim();
+    if (key && !isValidStellarAddress(key)) throw new DomainError('Enter a valid Stellar public address.', 400);
+    if (input.stellarNetwork && input.stellarNetwork !== 'testnet') throw new DomainError('Only Stellar Testnet receiving wallets are supported.', 400);
+    Object.assign(provider, {
+      stellarPublicKey: key || undefined, stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key), stellarWalletCheckedAt: key ? now() : undefined,
+    });
+    await this.addAudit(input.actor, 'provider.wallet_updated', `${provider.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
     return clone(provider);
   }
   async createService(userId: string, input: ServiceInput): Promise<Service> {
@@ -174,6 +209,9 @@ export class DemoStore implements Store {
       providerVerification: provider?.verification,
       providerHasConfirmedPrice: Boolean(plan && Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0),
       providerStellarConfigured: Boolean(destination && isValidStellarAddress(destination)),
+      providerStellarWalletValidated: Boolean(provider?.stellarNetwork === 'testnet' && provider.stellarWalletVerified
+        && provider.stellarWalletCheckedAt && destination && isValidStellarAddress(destination)),
+      testnetDemo: isTestnetDemoProviderRecord(provider ?? {}),
     };
   }
 
@@ -191,9 +229,16 @@ export class DemoStore implements Store {
     const plan = provider.plans.find((item) => item.id === input.planId);
     if (!plan) throw new DomainError('Plan not found.', 404);
     if (!provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) throw new DomainError('This service is currently paused.', 409);
-    const covered = provider.serviceAreas.some((area) => area.state === input.state && area.cities.includes(input.city));
-    if (!covered) throw new DomainError('This provider does not list service coverage for the selected location.', 409);
-    const request: ConnectionRequest = { id: id('request'), consumerId: input.consumer.id, consumerName: input.consumer.name, providerId: provider.id, providerName: provider.name, planId: plan.id, planName: plan.name, state: input.state, city: input.city, address: input.address, status: 'Pending', note: input.note, createdAt: now(), updatedAt: now() };
+    const testnetDemo = isTestnetDemoProviderRecord(provider);
+    if (!canUseListedCoverage(provider, input.state, input.city)) throw new DomainError('This provider does not list declared service coverage for the selected location.', 409);
+    const request: ConnectionRequest = {
+      id: id('request'), consumerId: input.consumer.id, consumerName: input.consumer.name,
+      providerId: provider.id, providerName: provider.name, planId: plan.id, planName: plan.name,
+      state: input.state, city: input.city, address: input.address,
+      status: testnetDemo ? 'Active' : 'Pending',
+      note: testnetDemo ? `Platform-owned Testnet demonstration only; no provider review, physical connection, or electricity delivery.${input.note ? ` ${input.note}` : ''}` : input.note,
+      testnetDemo, createdAt: now(), updatedAt: now(),
+    };
     this.requests.set(request.id, request);
     await this.addAudit(input.consumer, 'request.created', `${request.id} → ${provider.name}`);
     return clone(this.withProviderPrerequisites(request));
@@ -248,6 +293,7 @@ export class DemoStore implements Store {
       providerName: this.providers.get(payment.providerId)?.name ?? payment.providerName,
       providerCategory: this.providers.get(payment.providerId)?.category,
       providerVerification: this.providers.get(payment.providerId)?.verification,
+      providerTestnetDemo: this.providers.get(payment.providerId) ? isTestnetDemoProviderRecord(this.providers.get(payment.providerId)!) : undefined,
       providerServiceAreas: this.providers.get(payment.providerId)?.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
       paymentType: payment.paymentType ?? (payment.requestId ? 'request' : 'direct'),
       soroban: this.sorobanRecords.get(payment.id) ? clone(this.sorobanRecords.get(payment.id)!) : undefined,
@@ -278,6 +324,7 @@ export class DemoStore implements Store {
       providerName: this.providers.get(payment.providerId)?.name ?? payment.providerName,
       providerCategory: this.providers.get(payment.providerId)?.category,
       providerVerification: this.providers.get(payment.providerId)?.verification,
+      providerTestnetDemo: this.providers.get(payment.providerId) ? isTestnetDemoProviderRecord(this.providers.get(payment.providerId)!) : undefined,
       providerServiceAreas: this.providers.get(payment.providerId)?.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
       paymentType: payment.paymentType ?? (payment.requestId ? 'request' : 'direct'),
       soroban: this.sorobanRecords.get(paymentId) ? clone(this.sorobanRecords.get(paymentId)!) : undefined,
@@ -365,39 +412,63 @@ export class DemoStore implements Store {
     this.sorobanRecords.set(paymentId, record);
     return clone(record);
   }
-  private async payableRequest(consumer: User, requestId: string) {
+  private async payableRequest(consumer: User, requestId: string, requireWallet = true) {
+    if (consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment records.', 403);
     const request = this.requests.get(requestId);
     if (!request || request.consumerId !== consumer.id) throw new DomainError('Request not found.', 404);
     if (!['Accepted', 'Active'].includes(request.status)) throw new DomainError('A request must be accepted before payment.', 409);
     const provider = this.providers.get(request.providerId);
     const plan = provider?.plans.find((item) => item.id === request.planId);
     if (!provider || !plan) throw new DomainError('Provider or plan not found.', 404);
-    assertProviderPaymentEligibility(provider);
+    if (requireWallet) assertProviderPaymentEligibility(provider, false, true);
+    else if (!provider.available || provider.verification !== 'Verified (platform)') {
+      throw new DomainError('This provider is not onboarded and verified for payments.', 409);
+    }
     assertConfirmedPlanPrice(plan);
     return { request, provider, plan };
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
-    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
+    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId, false);
     const payment: Payment = { id: id('payment'), requestId: request.id, planId: plan.id, planName: plan.name, paymentType: 'request', providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${plan.priceNGN} DEMO-NGN`, status: 'Demo recorded', network: 'demo', demo: true, createdAt: now(), updatedAt: now() };
     this.payments.set(payment.id, payment);
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${payment.id}; no blockchain transaction`);
     return clone(payment);
   }
-  async createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote> {
-    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
-    if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
-    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+  async createStellarQuote(input: { consumer: User; requestId?: string; providerId?: string; planId?: string; source: string }): Promise<PaymentQuote> {
+    if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create payment quotes.', 403);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
-    const converted = convertNgNToXlm(plan.priceNGN);
-    const quote: PaymentQuote = {
-      ...converted,
-      requestId: request.id, planId: plan.id, planName: plan.name,
-      consumerId: input.consumer.id, consumerProfileId: request.consumerId,
-      providerId: request.providerId, source: input.source, destination: provider.stellarPublicKey,
-      amountNGN: plan.priceNGN,
-      networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS),
-      networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
-    };
+    let quote: PaymentQuote;
+    if (input.requestId) {
+      const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
+      const converted = convertNgNToXlm(plan.priceNGN);
+      quote = {
+        ...converted, requestId: request.id, paymentType: 'request', planId: plan.id, planName: plan.name,
+        consumerId: input.consumer.id, consumerProfileId: request.consumerId,
+        providerId: request.providerId, source: input.source, destination: testnetDemoDestination(),
+        amountNGN: plan.priceNGN,
+        networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      };
+    } else {
+      if (!input.providerId || !input.planId) throw new DomainError('Direct quotations require a provider and selected plan.', 400);
+      const provider = this.providers.get(input.providerId);
+      if (!provider) throw new DomainError('Provider not found.', 404);
+      assertProviderPaymentEligibility(provider, true, true);
+      const plan = provider.plans.find((item) => item.id === input.planId);
+      if (!plan || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
+        throw new DomainError('The selected plan is not available.', 404);
+      }
+      assertConfirmedPlanPrice(plan);
+      const consumer = [...this.users.values()].find((item) => item.id === input.consumer.id && item.role === 'consumer');
+      if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+      const converted = convertNgNToXlm(plan.priceNGN);
+      quote = {
+        ...converted, requestId: undefined, paymentType: 'direct', planId: plan.id, planName: plan.name,
+        consumerId: input.consumer.id, consumerProfileId: consumer.id,
+        providerId: provider.id, source: input.source, destination: testnetDemoDestination(),
+        amountNGN: plan.priceNGN,
+        networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      };
+    }
     this.quotes.set(quote.quoteId, quote);
     return clone(quote);
   }
@@ -407,11 +478,12 @@ export class DemoStore implements Store {
   }
   async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment> {
     const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
-    const quote = clone(input.quote ?? await this.createStellarQuote(input));
+    const quote = input.quote ? await this.findStellarQuote(input.quote.quoteId) : await this.createStellarQuote(input);
+    if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
     assertQuoteNotExpired(quote);
-    if (quote.requestId !== request.id || quote.planId !== plan.id || quote.planName !== plan.name || quote.providerId !== provider.id
+    if (quote.paymentType === 'direct' || quote.requestId !== request.id || quote.planId !== plan.id || quote.planName !== plan.name || quote.providerId !== provider.id
       || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== request.consumerId || quote.source !== input.source
-      || quote.destination !== provider.stellarPublicKey || quote.amountNGN !== plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.amountNGN !== plan.priceNGN) {
       throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
     }
     if ([...this.payments.values()].some((item) => item.stellarQuoteId === quote.quoteId)) {
@@ -425,7 +497,7 @@ export class DemoStore implements Store {
       providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId,
       amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
       status: 'Pending', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: quote.createdAt, stellarQuoteExpiresAt: quote.expiresAt,
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
       stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
@@ -435,29 +507,51 @@ export class DemoStore implements Store {
     this.quotes.set(quote.quoteId, quote);
     return clone(payment);
   }
-  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
+  async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset?: string; planId?: string; quote?: PaymentQuote }): Promise<Payment> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
+    if (!input.quote) throw new DomainError('A backend NGN quotation is required before preparing a direct payment.', 409);
+    const quote = await this.findStellarQuote(input.quote.quoteId);
+    if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
+    assertQuoteNotExpired(quote);
+    if (quote.paymentType !== 'direct' || quote.requestId) {
+      throw new DomainError('A direct payment requires a direct plan quotation without a connection request.', 409);
+    }
     const provider = this.providers.get(input.providerId);
     if (!provider) throw new DomainError('Provider not found.', 404);
-    assertProviderPaymentEligibility(provider, true);
-    if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
-    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    assertProviderPaymentEligibility(provider, true, true);
+    const plan = provider.plans.find((item) => item.id === (input.planId ?? quote.planId));
+    if (!plan || plan.id !== quote.planId || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
+      throw new DomainError('The selected plan is not available.', 404);
+    }
+    assertConfirmedPlanPrice(plan);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
-    normalizeStellarAmount(input.amountAsset);
+    if (quote.consumerId !== input.consumer.id || quote.consumerProfileId !== input.consumer.id || quote.source !== input.source || quote.providerId !== provider.id
+      || quote.destination !== testnetDemoDestination() || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
+      throw new DomainError('The quote does not match the selected plan, consumer, source, or provider destination.', 409);
+    }
+    if ([...this.payments.values()].some((item) => item.stellarQuoteId === quote.quoteId)) {
+      throw new DomainError('This quote has already been used to prepare a payment.', 409);
+    }
+    if (input.amountAsset && normalizeStellarAmount(input.amountAsset) !== normalizeStellarAmount(quote.amountXlm)) {
+      throw new DomainError('The XLM amount does not match the backend quotation.', 409);
+    }
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
     const payment: Payment = {
-      id: paymentId, paymentType: 'direct', providerName: provider.name,
+      id: paymentId, requestId: undefined, planId: plan.id, planName: plan.name, paymentType: 'direct', providerName: provider.name,
       providerCategory: provider.category, providerVerification: provider.verification,
+      providerTestnetDemo: isTestnetDemoProviderRecord(provider),
       providerServiceAreas: provider.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
-      consumerId: input.consumer.id, providerId: provider.id, amountNGN: null,
-      asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey,
+      consumerId: input.consumer.id, providerId: provider.id, amountNGN: plan.priceNGN,
+      asset: 'XLM', amountAsset: quote.amountXlm, status: 'Pending', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: quote.destination,
       stellarMemo: `PC-${paymentId}`,
-      stellarNetworkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS),
-      stellarNetworkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: quote.createdAt, stellarQuoteExpiresAt: quote.expiresAt,
+      stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
+      stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
       createdAt: now(), updatedAt: now(),
     };
     this.payments.set(payment.id, payment);
+    this.quotes.set(quote.quoteId, quote);
     return clone(payment);
   }
   async updatePayment(paymentId: string, input: PaymentUpdate): Promise<Payment> {
