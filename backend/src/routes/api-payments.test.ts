@@ -12,6 +12,7 @@ import {
   prepareStellarPayment, reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
 } from '../lib/stellar';
 import { signSession } from '../middleware/auth';
+import { TESTNET_DEMO_RECEIVER } from '../lib/stellar';
 import type { Payment, User } from '../types';
 import { createApiRouter } from './api';
 
@@ -202,7 +203,7 @@ describe('payment API submission boundary (mocked network)', () => {
 
   it('prepares and verifies the labelled Testnet demo plan with a connected consumer wallet', async () => {
     const f = await fixture();
-    const testnetDestination = Keypair.random().publicKey();
+    const testnetDestination = TESTNET_DEMO_RECEIVER;
     const testnetActor = (await f.store.findUserById('demo-admin'))!;
     await f.store.updateProviderWallet({ providerId: TESTNET_DEMO_PROVIDER_ID, actor: testnetActor, stellarPublicKey: testnetDestination, stellarNetwork: 'testnet' });
     const request = await f.store.createRequest({
@@ -279,7 +280,7 @@ describe('payment API submission boundary (mocked network)', () => {
     expect(submitMock).not.toHaveBeenCalled();
   });
 
-  it('rejects a direct submission after the provider destination rotates', async () => {
+  it('keeps the shared destination stable when a provider wallet rotates', async () => {
     const f = await fixture();
     const planId = 'demo-plan-greengrid-monthly';
     const quote = await f.store.createStellarQuote({ consumer: f.consumer, providerId: f.payment.providerId, planId, source: f.source.publicKey() });
@@ -295,15 +296,16 @@ describe('payment API submission boundary (mocked network)', () => {
     const actor = (await f.store.findUserById('demo-user-greengrid'))!;
     await f.store.updateProviderWallet({ userId: 'demo-user-greengrid', actor, stellarPublicKey: Keypair.random().publicKey(), stellarNetwork: 'testnet' });
 
+    submitMock.mockResolvedValue({ status: 'Verified', txHash, ledger: 458, message: 'Mocked canonical Horizon result.' });
     const response = await fetch(`${f.baseUrl}/payments/${direct.id}/stellar/submit`, {
       method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ signedXdr: transaction.toXDR() }),
     });
-    expect(response.status).toBe(409);
-    expect(submitMock).not.toHaveBeenCalled();
-    expect((await f.store.listPayments(f.consumer)).find((item) => item.id === direct.id)?.status).toBe('Pending');
+    expect(response.status).toBe(200);
+    expect(submitMock).toHaveBeenCalledOnce();
+    expect((await f.store.listPayments(f.consumer)).find((item) => item.id === direct.id)?.status).toBe('Verified');
   });
 
-  it('rejects missing wallets and malformed wallet updates through the API', async () => {
+  it('allows the shared recipient without provider wallets but rejects malformed wallet updates through the API', async () => {
     const f = await fixture();
     const planId = 'demo-plan-greengrid-monthly';
     const quote = await f.store.createStellarQuote({ consumer: f.consumer, providerId: f.payment.providerId, planId, source: f.source.publicKey() });
@@ -313,14 +315,14 @@ describe('payment API submission boundary (mocked network)', () => {
       method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ providerId: f.payment.providerId, planId, quoteId: quote.quoteId, source: f.source.publicKey() }),
     });
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(200);
 
     const malformed = await fetch(`${f.baseUrl}/provider/me/wallet`, {
       method: 'PATCH', headers: { authorization: `Bearer ${signSession(actor)}`, 'content-type': 'application/json' },
       body: JSON.stringify({ stellarPublicKey: 'not-a-stellar-public-key', stellarNetwork: 'testnet' }),
     });
     expect(malformed.status).toBe(400);
-    expect(prepareMock).not.toHaveBeenCalled();
+    expect(prepareMock).toHaveBeenCalledOnce();
     expect(submitMock).not.toHaveBeenCalled();
   });
 

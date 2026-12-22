@@ -6,7 +6,7 @@ import { canUseListedCoverage, filterProvidersByLocation, normalizeServiceAreas 
 import {
   assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
 } from './payment.js';
-import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import { isValidStellarAddress, normalizeStellarAmount, testnetDemoDestination } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
 } from './quotes.js';
@@ -420,7 +420,7 @@ export class DemoStore implements Store {
     const provider = this.providers.get(request.providerId);
     const plan = provider?.plans.find((item) => item.id === request.planId);
     if (!provider || !plan) throw new DomainError('Provider or plan not found.', 404);
-    if (requireWallet) assertProviderPaymentEligibility(provider);
+    if (requireWallet) assertProviderPaymentEligibility(provider, false, true);
     else if (!provider.available || provider.verification !== 'Verified (platform)') {
       throw new DomainError('This provider is not onboarded and verified for payments.', 409);
     }
@@ -444,7 +444,7 @@ export class DemoStore implements Store {
       quote = {
         ...converted, requestId: request.id, paymentType: 'request', planId: plan.id, planName: plan.name,
         consumerId: input.consumer.id, consumerProfileId: request.consumerId,
-        providerId: request.providerId, source: input.source, destination: provider.stellarPublicKey!,
+        providerId: request.providerId, source: input.source, destination: testnetDemoDestination(),
         amountNGN: plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -452,7 +452,7 @@ export class DemoStore implements Store {
       if (!input.providerId || !input.planId) throw new DomainError('Direct quotations require a provider and selected plan.', 400);
       const provider = this.providers.get(input.providerId);
       if (!provider) throw new DomainError('Provider not found.', 404);
-      assertProviderPaymentEligibility(provider, true);
+      assertProviderPaymentEligibility(provider, true, true);
       const plan = provider.plans.find((item) => item.id === input.planId);
       if (!plan || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
         throw new DomainError('The selected plan is not available.', 404);
@@ -464,7 +464,7 @@ export class DemoStore implements Store {
       quote = {
         ...converted, requestId: undefined, paymentType: 'direct', planId: plan.id, planName: plan.name,
         consumerId: input.consumer.id, consumerProfileId: consumer.id,
-        providerId: provider.id, source: input.source, destination: provider.stellarPublicKey!,
+        providerId: provider.id, source: input.source, destination: testnetDemoDestination(),
         amountNGN: plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -483,7 +483,7 @@ export class DemoStore implements Store {
     assertQuoteNotExpired(quote);
     if (quote.paymentType === 'direct' || quote.requestId !== request.id || quote.planId !== plan.id || quote.planName !== plan.name || quote.providerId !== provider.id
       || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== request.consumerId || quote.source !== input.source
-      || quote.destination !== provider.stellarPublicKey || quote.amountNGN !== plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.amountNGN !== plan.priceNGN) {
       throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
     }
     if ([...this.payments.values()].some((item) => item.stellarQuoteId === quote.quoteId)) {
@@ -497,7 +497,7 @@ export class DemoStore implements Store {
       providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId,
       amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
       status: 'Pending', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: quote.createdAt, stellarQuoteExpiresAt: quote.expiresAt,
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
       stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
@@ -518,7 +518,7 @@ export class DemoStore implements Store {
     }
     const provider = this.providers.get(input.providerId);
     if (!provider) throw new DomainError('Provider not found.', 404);
-    assertProviderPaymentEligibility(provider, true);
+    assertProviderPaymentEligibility(provider, true, true);
     const plan = provider.plans.find((item) => item.id === (input.planId ?? quote.planId));
     if (!plan || plan.id !== quote.planId || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
       throw new DomainError('The selected plan is not available.', 404);
@@ -526,7 +526,7 @@ export class DemoStore implements Store {
     assertConfirmedPlanPrice(plan);
     if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
     if (quote.consumerId !== input.consumer.id || quote.consumerProfileId !== input.consumer.id || quote.source !== input.source || quote.providerId !== provider.id
-      || quote.destination !== provider.stellarPublicKey || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
       throw new DomainError('The quote does not match the selected plan, consumer, source, or provider destination.', 409);
     }
     if ([...this.payments.values()].some((item) => item.stellarQuoteId === quote.quoteId)) {
@@ -543,7 +543,7 @@ export class DemoStore implements Store {
       providerServiceAreas: provider.serviceAreas.map((area) => ({ state: area.state, cities: [...area.cities] })),
       consumerId: input.consumer.id, providerId: provider.id, amountNGN: plan.priceNGN,
       asset: 'XLM', amountAsset: quote.amountXlm, status: 'Pending', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey,
+      stellarSource: input.source, stellarDestination: quote.destination,
       stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: quote.createdAt, stellarQuoteExpiresAt: quote.expiresAt,
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,

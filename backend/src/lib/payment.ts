@@ -30,27 +30,36 @@ function walletValidationProblem(provider: PaymentProviderEligibility): string |
 }
 
 /** A display/audit summary, separate from the actual preparation guards. */
-export function paymentEligibilitySummary(provider: PaymentProviderEligibility): PaymentEligibilitySummary {
+export function paymentEligibilitySummary(provider: PaymentProviderEligibility, sharedTestnetDestination = false): PaymentEligibilitySummary {
   if (!provider.available) return { eligible: false, reason: 'Not onboarded for PowerCircle requests or payments.' };
   if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };
   if (!provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     return { eligible: false, reason: 'No confirmed positive plan price.' };
   }
-  const walletProblem = walletValidationProblem(provider);
-  if (walletProblem) return { eligible: false, reason: walletProblem };
+  if (!sharedTestnetDestination) {
+    const walletProblem = walletValidationProblem(provider);
+    if (walletProblem) return { eligible: false, reason: walletProblem };
+  } else {
+    return { eligible: true, reason: 'Testnet demonstration only: payment goes to PowerCircle’s shared demonstration wallet; this is not electricity delivery or NGN settlement.' };
+  }
   return { eligible: true, reason: 'Testnet payment preparation is enabled; this is not electricity delivery or NGN settlement.' };
 }
 
-/** Payment initiation requires onboarding, verification, pricing and an authorized Testnet wallet. */
-export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false): void {
+/** Payment initiation enforces onboarding, verification, pricing, and the selected backend routing mode. */
+export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false, sharedTestnetDestination = false): void {
   if (!provider.available || provider.verification !== 'Verified (platform)') {
     throw new DomainError('This provider is not onboarded and verified for payments.', 409);
   }
   if (requireConfirmedPrice && !provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     throw new DomainError('Contact provider for pricing. A confirmed positive plan price is required before payment.', 409);
   }
-  const walletProblem = walletValidationProblem(provider);
-  if (walletProblem) throw new DomainError(walletProblem, 409);
+  // In the explicitly Testnet-only shared-recipient flow, a provider's own
+  // Stellar wallet is neither needed nor used. Other verification/availability
+  // and confirmed-price guards above remain unchanged.
+  if (!sharedTestnetDestination) {
+    const walletProblem = walletValidationProblem(provider);
+    if (walletProblem) throw new DomainError(walletProblem, 409);
+  }
 }
 
 /** A request-linked payment must use a real, positive stored plan price. */

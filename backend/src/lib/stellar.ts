@@ -26,6 +26,22 @@ function server() {
   return new Horizon.Server(horizonUrl);
 }
 
+export const TESTNET_DEMO_RECEIVER = 'GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2';
+
+/** Shared recipient is server-only; it can never be selected by a browser. */
+export function assertTestnetDemoEnabled(enabled: boolean): void {
+  if (!enabled) throw new DomainError('Shared demonstration payments are available only on Stellar Testnet.', 503);
+}
+
+export function testnetDemoDestination(): string {
+  assertTestnetDemoEnabled(stellarConfig.enabled);
+  const destination = (process.env.STELLAR_TESTNET_DEMO_RECEIVER || TESTNET_DEMO_RECEIVER).trim();
+  if (!isValidStellarAddress(destination) || destination !== TESTNET_DEMO_RECEIVER) {
+    throw new DomainError('STELLAR_TESTNET_DEMO_RECEIVER must be the configured PowerCircle Testnet demonstration wallet.', 503);
+  }
+  return destination;
+}
+
 export function isValidStellarAddress(address: string) {
   try { Keypair.fromPublicKey(address); return true; } catch { return false; }
 }

@@ -92,6 +92,77 @@ afterEach(async () => {
   server = undefined;
 });
 
+describe('PostgreSQL authentication routes', () => {
+  it('registers and signs in consumers and providers with hashed passwords; restricts demo and admin registration', async () => {
+    const records: any[] = [];
+    let sequence = 0;
+    const postgres = new PrismaStore({
+      user: {
+        findUnique: vi.fn(({ where }: { where: { email?: string; id?: string } }) => Promise.resolve(
+          records.find((record) => where.email ? record.email === where.email : record.id === where.id) ?? null,
+        )),
+
+        create: vi.fn(({ data }: { data: any }) => {
+          sequence += 1;
+          const id = `postgres-user-${sequence}`;
+          const record = {
+            id, name: data.name, email: data.email, passwordHash: data.passwordHash, role: data.role,
+            createdAt: new Date().toISOString(),
+            consumerProfile: data.consumerProfile ? { id: `consumer-${sequence}`, userId: id, ...data.consumerProfile.create } : null,
+            providerProfile: data.providerProfile ? { id: `provider-${sequence}`, userId: id } : null,
+          };
+          records.push(record);
+          return Promise.resolve(record);
+        }),
+      },
+      providerProfile: { findUnique: vi.fn(({ where }: { where: { userId?: string } }) => Promise.resolve(
+        records.find((record) => record.id === where.userId)?.providerProfile ?? null,
+      )) },
+      verificationRecord: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const baseUrl = await startApi(postgres);
+    const consumerResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'DB Consumer', email: 'consumer@postgres.example', password: 'secure consumer password', role: 'consumer', state: 'Lagos', city: 'Ikeja' }),
+    });
+    expect(consumerResponse.status).toBe(201);
+    expect(records[0].passwordHash).toMatch(/^scrypt:/);
+    const consumerLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'consumer@postgres.example', password: 'secure consumer password' }),
+    });
+    expect(consumerLogin.status).toBe(200);
+    expect((await consumerLogin.json()).user.role).toBe('consumer');
+
+    const providerResponse = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'DB Provider', email: 'provider@postgres.example', password: 'secure provider password', role: 'provider',
+        provider: { name: 'DB Provider', description: 'A provider profile for Postgres auth regression.', category: 'Solar',
+          serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+          available: true, regulatoryNote: 'Awaiting platform review.' },
+      }),
+    });
+    expect(providerResponse.status).toBe(201);
+    expect(records[1].passwordHash).toMatch(/^scrypt:/);
+    const providerLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'provider@postgres.example', password: 'secure provider password' }),
+    });
+    expect(providerLogin.status).toBe(200);
+    expect((await providerLogin.json()).user.role).toBe('provider');
+
+    const demo = await fetch(`${baseUrl}/auth/demo/consumer`, { method: 'POST' });
+    expect(demo.status).toBe(404);
+    const admin = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Admin', email: 'admin@postgres.example', password: 'secure admin password', role: 'admin' }),
+    });
+    expect(admin.status).toBe(400);
+  });
+});
+
 describe('PostgreSQL demo provider propagation', () => {
   it('discards forged receiving keys from provider registration and ordinary profile updates', async () => {
     const store = new DemoStore();

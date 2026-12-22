@@ -79,6 +79,36 @@
   application-table DDL, production deploy, real Stellar transaction, or account
   funding was performed.**
 
+## Hackathon authentication and shared Testnet payment changes (2026-12-21)
+
+- The sign-in error came from the demo-role buttons shown unconditionally on the
+  production sign-in page. The API deliberately returns 404 for `/auth/demo/:role`
+  whenever `DATABASE_URL` selects PostgreSQL. Production sign-in and registration
+  use the independent `/auth/login` and `/auth/register` endpoints; passwords
+  remain hashed and PostgreSQL-backed. Demo buttons now appear only in Vite
+  development builds. Public registration remains consumer/provider only; do not
+  create an admin through that endpoint.
+- PaymentQuotes already persist source and destination, and Payment rows already
+  snapshot both. The shared recipient is therefore server-selected and saved
+  into each quote/payment without a schema change. Backend preparation and XDR
+  validation require exact source/destination, amount, memo and Testnet network;
+  Horizon remains the canonical verification source. A frontend-supplied
+  destination is rejected. `STELLAR_TESTNET_DEMO_RECEIVER` is restricted to the
+  exact public key in the table below; no private key is used by the application.
+- All eligible provider-associated demonstrations use that PowerCircle recipient,
+  not provider wallets. Existing availability, PowerCircle verification and
+  confirmed plan-price checks remain unchanged; none of the six real company
+  records is promoted to available/verified by this change. The explicit UI
+  disclosure is: “Testnet demonstration: payments to providers currently go to
+  PowerCircle's shared demonstration wallet. No real electricity provider
+  receives these funds.” These are not provider receipts, subscriptions,
+  electricity delivery or NGN settlement.
+- No production migration, data write, deploy, merge, or real wallet transaction
+  is authorized or claimed by this change. VARIAL use still requires the
+  consumer to connect and fund a Testnet wallet, review the backend-prepared
+  transaction, approve signing in VARIAL, then submit and wait for canonical
+  Horizon verification. Signing alone does not establish success.
+
 ## Render web service
 
 There is no checked-in `render.yaml`; configure the existing service or create a
@@ -126,6 +156,7 @@ contains them.
 | `STELLAR_NETWORK` | For Testnet payments | `testnet` |
 | `STELLAR_HORIZON_URL` | For Testnet payments | `https://horizon-testnet.stellar.org` |
 | `STELLAR_NETWORK_PASSPHRASE` | For Testnet payments | `Test SDF Network ; September 2015` |
+| `STELLAR_TESTNET_DEMO_RECEIVER` | For shared-recipient demonstrations | `GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2` — backend validates the exact configured public key and only enables this route on Testnet. No secret key is needed or accepted. |
 | `NGN_PER_XLM` | For the quotation demonstration | `1500.00` — demonstration rate only, not a live exchange or redemption guarantee. |
 | `NGN_QUOTE_TTL_MS` | Optional quotation setting | `300000` (five minutes; valid range is positive and at most one day). |
 | `DEMO_NGN_PER_XLM` | Optional legacy fallback | Same demonstration rate as `NGN_PER_XLM` only if the legacy fallback is needed; `NGN_PER_XLM` takes precedence. |

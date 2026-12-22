@@ -5,7 +5,7 @@ import { canUseListedCoverage, filterProvidersByLocation, normalizeServiceAreas 
 import {
   assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
 } from './payment.js';
-import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import { isValidStellarAddress, normalizeStellarAmount, testnetDemoDestination } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
 } from './quotes.js';
@@ -525,7 +525,7 @@ export class PrismaStore implements Store {
     if (!record || record.consumer.userId !== consumer.id) throw new DomainError('Request not found.', 404);
     if (!['ACCEPTED', 'ACTIVE'].includes(record.status)) throw new DomainError('A request must be accepted before payment.', 409);
     const provider = providerFromRecord(record.provider);
-    if (requireWallet) assertProviderPaymentEligibility(provider);
+    if (requireWallet) assertProviderPaymentEligibility(provider, false, true);
     else if (!record.provider.available || record.provider.verification !== 'VERIFIED_PLATFORM') {
       throw new DomainError('This provider is not onboarded and verified for payments.', 409);
     }
@@ -550,7 +550,7 @@ export class PrismaStore implements Store {
       quote = {
         ...converted, requestId: record.id, paymentType: 'request', planId: record.planId, planName: record.plan.name,
         consumerId: input.consumer.id, consumerProfileId: record.consumerId,
-        providerId: record.providerId, source: input.source, destination: provider.stellarPublicKey!,
+        providerId: record.providerId, source: input.source, destination: testnetDemoDestination(),
         amountNGN: record.plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -559,7 +559,7 @@ export class PrismaStore implements Store {
       const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
       if (!providerRecord) throw new DomainError('Provider not found.', 404);
       const provider = providerFromRecord(providerRecord);
-      assertProviderPaymentEligibility(provider, true);
+      assertProviderPaymentEligibility(provider, true, true);
       const plan = provider.plans.find((item) => item.id === input.planId);
       if (!plan || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
         throw new DomainError('The selected plan is not available.', 404);
@@ -571,7 +571,7 @@ export class PrismaStore implements Store {
       quote = {
         ...converted, requestId: undefined, paymentType: 'direct', planId: plan.id, planName: plan.name,
         consumerId: input.consumer.id, consumerProfileId: consumer.id,
-        providerId: provider.id, source: input.source, destination: provider.stellarPublicKey!,
+        providerId: provider.id, source: input.source, destination: testnetDemoDestination(),
         amountNGN: plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -598,7 +598,7 @@ export class PrismaStore implements Store {
     assertQuoteNotExpired(quote);
     if (quote.paymentType === 'direct' || quote.requestId !== record.id || quote.planId !== record.planId || quote.planName !== record.plan.name || quote.providerId !== record.providerId
       || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== record.consumerId || quote.source !== input.source
-      || quote.destination !== record.provider.stellarPublicKey || quote.amountNGN !== record.plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.amountNGN !== record.plan.priceNGN) {
       throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
     }
     const existing = await this.db.payment.findUnique({ where: { stellarQuoteId: quote.quoteId } });
@@ -611,7 +611,7 @@ export class PrismaStore implements Store {
       paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId,
       amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
       status: 'PENDING', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: new Date(quote.createdAt), stellarQuoteExpiresAt: new Date(quote.expiresAt),
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
       stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
@@ -631,7 +631,7 @@ export class PrismaStore implements Store {
     const providerRecord = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
     if (!providerRecord) throw new DomainError('Provider not found.', 404);
     const provider = providerFromRecord(providerRecord);
-    assertProviderPaymentEligibility(provider, true);
+    assertProviderPaymentEligibility(provider, true, true);
     const plan = provider.plans.find((item) => item.id === (input.planId ?? quote.planId));
     if (!plan || plan.id !== quote.planId || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
       throw new DomainError('The selected plan is not available.', 404);
@@ -641,7 +641,7 @@ export class PrismaStore implements Store {
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
     if (quote.consumerId !== input.consumer.id || quote.consumerProfileId !== consumer.id || quote.source !== input.source || quote.providerId !== provider.id
-      || quote.destination !== provider.stellarPublicKey || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
+      || quote.destination !== testnetDemoDestination() || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
       throw new DomainError('The quote does not match the selected plan, consumer, source, or provider destination.', 409);
     }
     if (input.amountAsset && normalizeStellarAmount(input.amountAsset) !== normalizeStellarAmount(quote.amountXlm)) {
@@ -654,7 +654,7 @@ export class PrismaStore implements Store {
       id: paymentId, requestId: null, planId: plan.id, planName: plan.name, paymentType: 'direct',
       consumerId: consumer.id, providerId: provider.id, amountNGN: plan.priceNGN,
       asset: 'XLM', amountAsset: quote.amountXlm, status: 'PENDING', network: 'testnet', demo: false,
-      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarSource: input.source, stellarDestination: quote.destination, stellarMemo: `PC-${paymentId}`,
       stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: new Date(quote.createdAt), stellarQuoteExpiresAt: new Date(quote.expiresAt),
       stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
       stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,

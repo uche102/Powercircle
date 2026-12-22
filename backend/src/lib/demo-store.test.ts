@@ -3,6 +3,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { DemoStore } from './demo-store';
 import { DomainError } from './errors';
 import { TESTNET_DEMO_PLAN_ID, TESTNET_DEMO_PROVIDER_ID } from './demo-records';
+import { TESTNET_DEMO_RECEIVER, isValidStellarAddress } from './stellar';
 
 const consumer = async (store: DemoStore) => (await store.findUserById('demo-consumer'))!;
 const provider = async (store: DemoStore) => (await store.findUserById('demo-user-greengrid'))!;
@@ -80,9 +81,15 @@ describe('PowerCircle marketplace rules', () => {
     await expect(store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, planId: quote.planId, source, quote })).rejects.toThrow('not onboarded and verified');
   });
 
-  it('does not prepare a chain payment without a configured destination', async () => {
+  it('binds request quotes and payments to the configured shared Testnet destination without a provider wallet', async () => {
     const store = new DemoStore();
-    await expect(store.createStellarPayment({ consumer: await consumer(store), requestId: 'demo-request-active', source: Keypair.random().publicKey(), amountAsset: '1' })).rejects.toThrow('receiving wallet');
+    const source = Keypair.random().publicKey();
+    const quote = await store.createStellarQuote({ consumer: await consumer(store), requestId: 'demo-request-active', source });
+    const payment = await store.createStellarPayment({ consumer: await consumer(store), requestId: 'demo-request-active', source, amountAsset: '1', quote });
+    expect(quote.destination).toBe(TESTNET_DEMO_RECEIVER);
+    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
+    expect(isValidStellarAddress(TESTNET_DEMO_RECEIVER)).toBe(true);
+    expect(payment.stellarSource).toBe(source);
   });
 
   it('keeps non-blockchain demo payment records separate from verified payments', async () => {
@@ -137,7 +144,7 @@ describe('PowerCircle marketplace rules', () => {
     const source = Keypair.random().publicKey();
     const quote = await store.createStellarQuote({ consumer: await consumer(store), providerId: demo.id, planId: TESTNET_DEMO_PLAN_ID, source });
     const payment = await store.createDirectStellarPayment({ consumer: await consumer(store), providerId: demo.id, planId: TESTNET_DEMO_PLAN_ID, source, quote });
-    expect(payment.stellarDestination).toBe(destination);
+    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
     expect(payment.providerTestnetDemo).toBe(true);
     expect(payment.paymentType).toBe('direct');
     expect(payment.planId).toBe(TESTNET_DEMO_PLAN_ID);
@@ -158,21 +165,21 @@ describe('PowerCircle marketplace rules', () => {
     expect(payment.amountNGN).toBe(plan.priceNGN);
     expect(payment.amountAsset).toBe(quote.amountXlm);
     expect(payment.stellarSource).toBe(source);
-    expect(payment.stellarDestination).toBe(destination);
+    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
     expect(payment.providerName).toBe(profile.name);
     expect(payment.providerCategory).toBe(profile.category);
     expect(payment.providerVerification).toBe(profile.verification);
-    expect((await store.listPayments(await consumer(store))).find((item) => item.id === payment.id)?.stellarDestination).toBe(destination);
+    expect((await store.listPayments(await consumer(store))).find((item) => item.id === payment.id)?.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
   });
 
-  it('rejects missing and malformed direct-payment receiving addresses at the authorized boundary', async () => {
+  it('does not require provider wallets for shared-recipient quotes and still rejects malformed wallet updates', async () => {
     const store = new DemoStore();
     const profile = (await store.getProvider('demo-provider-greengrid'))!;
     const consumerUser = await consumer(store);
     const source = Keypair.random().publicKey();
     const actor = await provider(store);
     await store.updateProviderWallet({ userId: 'demo-user-greengrid', actor, stellarPublicKey: '', stellarNetwork: 'testnet' });
-    await expect(store.createStellarQuote({ consumer: consumerUser, providerId: profile.id, planId: profile.plans[0].id, source })).rejects.toThrow('receiving wallet');
+    expect((await store.createStellarQuote({ consumer: consumerUser, providerId: profile.id, planId: profile.plans[0].id, source })).destination).toBe(TESTNET_DEMO_RECEIVER);
     await expect(store.updateProviderWallet({ userId: 'demo-user-greengrid', actor, stellarPublicKey: 'not-a-stellar-public-key', stellarNetwork: 'testnet' })).rejects.toThrow('valid Stellar public address');
   });
 

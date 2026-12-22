@@ -6,9 +6,18 @@ import {
 import {
   decodeAndValidateStellarPayment, memoText, normalizeStellarAmount, prepareStellarPayment,
   reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
+  assertTestnetDemoEnabled, testnetDemoDestination, TESTNET_DEMO_RECEIVER,
 } from './stellar';
 import { DomainError } from './errors';
 import type { Payment } from '../types';
+
+describe('shared Testnet demonstration destination', () => {
+  it('uses the exact configured public wallet and rejects Mainnet mode', () => {
+    expect(testnetDemoDestination()).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
+    expect(TESTNET_DEMO_RECEIVER).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
+    expect(() => assertTestnetDemoEnabled(false)).toThrow('only on Stellar Testnet');
+  });
+});
 
 const source = Keypair.random();
 const destination = Keypair.random().publicKey();
