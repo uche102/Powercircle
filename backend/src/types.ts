@@ -93,6 +93,7 @@ export interface Provider {
 }
 export interface ConnectionRequest {
   id: string;
+  /** User ID used for ownership checks. */
   consumerId: string;
   consumerName: string;
   providerId: string;
@@ -110,6 +111,7 @@ export interface ConnectionRequest {
 export interface Subscription {
   id: string;
   requestId: string;
+  /** User ID used for ownership checks. */
   consumerId: string;
   providerId: string;
   planName: string;
@@ -117,6 +119,29 @@ export interface Subscription {
   startedAt: string;
 }
 export type PaymentType = 'request' | 'direct';
+
+/** A server-issued, expiring NGN-to-XLM demonstration quotation. */
+export interface PaymentQuote {
+  quoteId: string;
+  requestId: string;
+  planId: string;
+  planName: string;
+  /** User ID used for ownership checks. */
+  consumerId: string;
+  /** ConsumerProfile ID retained for the persistent payment relation. */
+  consumerProfileId: string;
+  providerId: string;
+  source: string;
+  destination: string;
+  amountNGN: number;
+  /** Decimal NGN per XLM; stored as text to avoid floating-point arithmetic. */
+  ngnPerXlm: string;
+  amountXlm: string;
+  networkFee: string;
+  networkFeeStroops: string;
+  createdAt: string;
+  expiresAt: string;
+}
 
 export interface Payment {
   id: string;
@@ -126,10 +151,22 @@ export interface Payment {
   planName?: string;
   /** Direct payments have no request/plan and no naira-denominated amount. */
   paymentType?: PaymentType;
+  /** Exact quotation evidence retained with request-linked payment history. */
+  stellarQuoteId?: string;
+  stellarQuoteCreatedAt?: string;
+  stellarQuoteExpiresAt?: string;
+  stellarNgNPerXlm?: string;
+  stellarQuotedXlm?: string;
+  /** Filled from the signed envelope immediately before submission. */
+  stellarActualXlm?: string;
+  /** Estimated/actual network fee in XLM and integer stroops. */
+  stellarNetworkFee?: string;
+  stellarNetworkFeeStroops?: string;
   providerName?: string;
   providerCategory?: ProviderCategory;
   providerVerification?: VerificationStatus;
   providerServiceAreas?: ServiceArea[];
+  /** API-facing consumer ID is the User ID, not the ConsumerProfile ID. */
   consumerId: string;
   providerId: string;
   amountNGN: number | null;
@@ -204,6 +241,10 @@ export interface PaymentUpdate {
   expectedStatus?: PaymentStatus;
   /** null means that the payment must not have a transaction hash yet. */
   expectedTxHash?: string | null;
+  /** Server-derived evidence; never accepted from the browser. */
+  stellarActualXlm?: string;
+  stellarNetworkFee?: string;
+  stellarNetworkFeeStroops?: string;
 }
 
 export interface Store {
@@ -244,7 +285,9 @@ export interface Store {
     expectedStatus?: SorobanPaymentStatus; expectedInvocationHash?: string | null;
   }): Promise<SorobanRecord>;
   createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment>;
-  createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment>;
+  createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote>;
+  findStellarQuote(quoteId: string): Promise<PaymentQuote | undefined>;
+  createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment>;
   createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment>;
   updatePayment(id: string, input: PaymentUpdate): Promise<Payment>;
   listReviews(providerId: string): Promise<Review[]>;

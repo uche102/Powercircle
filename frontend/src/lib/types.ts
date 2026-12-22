@@ -47,12 +47,22 @@ export interface ConnectionRequest {
   status: RequestStatus; createdAt: string; updatedAt: string; note?: string;
 }
 export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
+export interface PaymentQuote {
+  quoteId: string; requestId: string; planId: string; planName: string;
+  consumerId: string; providerId: string; source: string; destination: string;
+  amountNGN: number; ngnPerXlm: string; amountXlm: string; quotedXlm?: string;
+  networkFee: string; networkFeeStroops: string; createdAt: string; expiresAt: string;
+  demonstrationOnly?: boolean;
+}
 export interface Payment {
   id: string; requestId?: string; planId?: string; planName?: string; paymentType?: 'request' | 'direct'; providerName?: string;
   providerCategory?: ProviderCategory; providerVerification?: VerificationStatus; providerServiceAreas?: ServiceArea[];
   consumerId: string; providerId: string; amountNGN: number | null; asset: string; amountAsset: string;
   status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarPreparedHash?: string; stellarAccount?: string;
   stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string; updatedAt?: string;
+  stellarQuoteId?: string; stellarQuoteCreatedAt?: string; stellarQuoteExpiresAt?: string;
+  stellarNgNPerXlm?: string; stellarQuotedXlm?: string; stellarActualXlm?: string;
+  stellarNetworkFee?: string; stellarNetworkFeeStroops?: string;
   soroban?: SorobanRecord;
 }
 export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }

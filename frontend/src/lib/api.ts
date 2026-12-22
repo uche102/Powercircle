@@ -32,6 +32,9 @@ export function formatNGN(value: number | null | undefined): string {
 export function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value));
 }
+export function formatDateTime(value: string): string {
+  return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }).format(new Date(value));
+}
 export function statusTone(status: string): string {
   if (['Verified', 'Verified (platform)', 'Active', 'Accepted', 'Resolved'].includes(status)) return 'bg-emerald-100 text-emerald-800';
   if (['Pending', 'Pending verification', 'Demo recorded', 'Investigating', 'Submitted', 'Verification pending'].includes(status)) return 'bg-amber-100 text-amber-800';

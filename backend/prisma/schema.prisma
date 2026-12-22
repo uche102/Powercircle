@@ -233,11 +233,41 @@ model Payment {
   stellarDestination String?
   stellarMemo        String?           @unique
   stellarPreparedHash String?          @unique
+  stellarQuoteId      String?          @unique
+  stellarQuoteCreatedAt DateTime?
+  stellarQuoteExpiresAt DateTime?
+  stellarNgNPerXlm    String?
+  stellarQuotedXlm    String?
+  stellarActualXlm    String?
+  stellarNetworkFee   String?
+  stellarNetworkFeeStroops String?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   stellar        StellarTransaction?
   soroban        SorobanPayment?
   sorobanInvocations SorobanInvocation[]
+}
+
+model PaymentQuote {
+  quoteId            String   @id
+  requestId          String
+  planId             String
+  planName           String
+  consumerId         String
+  consumerProfileId  String
+  providerId         String
+  source             String
+  destination        String
+  amountNGN          Int
+  ngnPerXlm          String
+  amountXlm          String
+  networkFee         String
+  networkFeeStroops  String
+  createdAt          DateTime
+  expiresAt          DateTime
+
+  @@index([requestId, consumerId])
+  @@index([expiresAt])
 }
 
 model StellarTransaction {

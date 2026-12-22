@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, json } from '../lib/api';
+import { api, formatDateTime, formatNGN, json } from '../lib/api';
 import { submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
 import { TESTNET_PASSPHRASE, signVarialTransaction } from '../lib/varialWallet';
 import { useVarialWallet } from '../lib/varialWalletContext';
-import type { ConnectionRequest, Payment, PaymentStatus, Provider } from '../lib/types';
+import type { ConnectionRequest, Payment, PaymentQuote, PaymentStatus, Provider } from '../lib/types';
 import { WalletConnectButton } from './WalletConnectButton';
 
 interface Prepared {
@@ -18,6 +18,13 @@ interface Prepared {
   asset: 'XLM';
   amount: string;
   memo: string;
+  networkFee?: string;
+  networkFeeStroops?: string;
+  quote?: PaymentQuote;
+  quoteId?: string;
+  ngnPerXlm?: string;
+  amountXlm?: string;
+  expiresAt?: string;
 }
 
 type PaymentPhase = 'idle' | 'review' | 'signing' | 'submitting' | 'pending' | 'verified' | 'failed';
@@ -90,7 +97,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       setMessage('Connect VARIAL Wallet before preparing a Testnet payment.');
       return;
     }
-    if (!/^\d+(\.\d{1,7})?$/.test(xlmAmount) || /^0+(\.0+)?$/.test(xlmAmount)) {
+    if (direct && (!/^\d+(\.\d{1,7})?$/.test(xlmAmount) || /^0+(\.0+)?$/.test(xlmAmount))) {
       setMessageKind('error');
       setMessage('Enter a positive Testnet XLM amount with at most seven decimals.');
       return;
@@ -100,15 +107,30 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
     setSignedXdr(null); setReviewConfirmed(false); setAttemptStatus(null); setPhase('idle');
     try {
       const result = await api<Prepared>('/payments/stellar/prepare', json({
-        ...(direct ? { providerId } : { requestId }),
+        ...(direct ? { providerId, amountAsset: xlmAmount } : { requestId }),
         source: wallet.address,
-        amountAsset: xlmAmount,
         paymentId: prepared?.paymentId,
       }));
       // The API remains authoritative, but the browser also refuses to review or
       // sign a response that is not explicitly for this Testnet wallet/source.
       if (result.network !== 'testnet' || result.networkPassphrase !== TESTNET_PASSPHRASE || result.source !== wallet.address) {
         throw new Error('The prepared transaction does not match this Stellar Testnet wallet. No signature was requested.');
+      }
+      const returnedQuoteId = result.quoteId ?? result.quote?.quoteId ?? result.payment.stellarQuoteId;
+      if (!direct && returnedQuoteId) {
+        const returnedQuoteExpiry = result.quote?.expiresAt ?? result.expiresAt ?? result.payment.stellarQuoteExpiresAt;
+        const returnedAmount = result.quote?.amountXlm ?? result.amountXlm ?? result.payment.stellarQuotedXlm ?? result.amount;
+        const quoteSource = result.quote?.source ?? result.source;
+        const quoteDestination = result.quote?.destination ?? result.destination;
+        const quoteRequestId = result.quote?.requestId ?? result.payment.requestId;
+        const quotePlanId = result.quote?.planId ?? result.payment.planId;
+        if (quoteSource !== wallet.address || quoteDestination !== result.destination
+          || quoteRequestId !== requestId || quotePlanId !== request?.planId || returnedAmount !== result.amount) {
+          throw new Error('The prepared transaction does not match its NGN quotation. No signature was requested.');
+        }
+        if (!returnedQuoteExpiry || !Number.isFinite(Date.parse(returnedQuoteExpiry)) || Date.parse(returnedQuoteExpiry) <= Date.now()) {
+          throw new Error('The quotation expired or has no valid expiry before preparation completed. Request a new quote.');
+        }
       }
       setPrepared(result); setAttemptStatus(result.payment.status); setPhase('review');
       setMessageKind('info');
@@ -132,6 +154,14 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       setMessage('Confirm the transaction review before requesting a VARIAL signature.');
       return;
     }
+    const reviewQuoteExpiry = prepared.quote?.expiresAt ?? prepared.expiresAt ?? prepared.payment.stellarQuoteExpiresAt;
+    const hasQuote = !direct && Boolean(prepared.quoteId || prepared.quote || prepared.payment.stellarQuoteId);
+    if (hasQuote && !alreadySigned && (!reviewQuoteExpiry || !Number.isFinite(Date.parse(reviewQuoteExpiry)) || Date.parse(reviewQuoteExpiry) <= Date.now())) {
+      setPrepared(null); setSignedXdr(null); setReviewConfirmed(false); setPhase('idle'); setAttemptStatus(null);
+      setTransactionHash(''); setExplorerUrl(''); setMessageKind('error');
+      setMessage('This quotation has expired. Prepare a new quote before requesting a VARIAL signature.');
+      return;
+    }
 
     setBusy(true); setError('');
     let signedEnvelope = alreadySigned ? envelope : '';
@@ -153,7 +183,8 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
 
       setPhase('submitting'); setAttemptStatus('Submitted'); setMessageKind('info');
       setMessage('The signed envelope was created in VARIAL. It is being submitted to Stellar Testnet and checked with Horizon; signing alone is not payment success.');
-      const result: StellarSubmissionResult = await submitSignedStellarPayment(prepared.paymentId, signedEnvelope);
+      const quoteId = direct ? undefined : prepared.quoteId ?? prepared.quote?.quoteId ?? prepared.payment.stellarQuoteId;
+      const result: StellarSubmissionResult = await submitSignedStellarPayment(prepared.paymentId, signedEnvelope, quoteId);
       const hash = result.payment.stellarTxHash || result.txHash || prepared.txHash;
       if (hash) {
         setTransactionHash(hash);
@@ -178,7 +209,14 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
     } catch (reason) {
       const detail = errorMessage(reason, 'The payment could not be verified.');
       setError(detail);
-      if (signedEnvelope) {
+      const status = typeof reason === 'object' && reason && 'status' in reason && typeof reason.status === 'number' ? reason.status : undefined;
+      if (status === 410) {
+        // An expired quote can never be retried successfully. Discard the
+        // browser's signed draft and require a fresh backend quotation.
+        setPrepared(null); setSignedXdr(null); setReviewConfirmed(false); setPhase('idle'); setAttemptStatus(null);
+        setTransactionHash(''); setExplorerUrl(''); setMessageKind('error');
+        setMessage('The quotation expired before submission. No new transaction was submitted; prepare a new quote.');
+      } else if (signedEnvelope) {
         setPhase('pending'); setMessageKind('pending');
         setAttemptStatus((current) => current === 'Pending' ? 'Verification pending' : current);
         setTransactionHash((current) => current || prepared.txHash);
@@ -199,6 +237,12 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
   const phaseLabel = phase === 'signing' ? 'Waiting for VARIAL signature'
     : phase === 'submitting' ? 'Submitting & checking Horizon'
       : attemptStatus || (prepared ? 'Review required' : 'Not prepared');
+  const quote = prepared?.quote;
+  const quoteId = prepared?.quoteId ?? quote?.quoteId ?? prepared?.payment.stellarQuoteId;
+  const quotedXlm = quote?.amountXlm ?? prepared?.amountXlm ?? prepared?.amount;
+  const quoteRate = quote?.ngnPerXlm ?? prepared?.ngnPerXlm ?? prepared?.payment.stellarNgNPerXlm;
+  const quoteExpiry = quote?.expiresAt ?? prepared?.expiresAt ?? prepared?.payment.stellarQuoteExpiresAt;
+  const networkFee = prepared?.networkFee ?? prepared?.payment.stellarNetworkFee;
 
   return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">{direct ? 'Direct Testnet payment' : 'Payment demonstration'}</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · optional</span></div>
@@ -222,11 +266,24 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       </button>}
       {prepared && terminal && <button className="btn-ghost !py-2" disabled={busy} onClick={resetAttempt}>Start a new payment</button>}
     </div>
-    <div className="mt-3 flex items-center gap-2"><label className="text-xs font-semibold text-slate-500" htmlFor={`xlm-${direct ? providerId : requestId}`}>Testnet amount (XLM)</label><input id={`xlm-${direct ? providerId : requestId}`} className="input !w-28 !py-1.5" value={xlmAmount} disabled={busy || walletConnecting || Boolean(prepared)} onChange={(event) => { setXlmAmount(event.target.value); resetAttempt(); }} /></div>
+    {direct ? <div className="mt-3 flex items-center gap-2"><label className="text-xs font-semibold text-slate-500" htmlFor={`xlm-${providerId}`}>Testnet amount (XLM)</label><input id={`xlm-${providerId}`} className="input !w-28 !py-1.5" value={xlmAmount} disabled={busy || walletConnecting || Boolean(prepared)} onChange={(event) => { setXlmAmount(event.target.value); resetAttempt(); }} /></div>
+      : <p className="mt-3 rounded-lg bg-white p-3 text-[11px] leading-4 text-slate-600">For an NGN-denominated plan, Prepare Testnet payment first creates a backend quotation. The XLM amount is calculated from the plan’s NGN price; it is not entered or accepted from the browser.</p>}
     <p className="mt-2 text-[11px] leading-4 text-amber-700">A funded Testnet consumer account and a provider-configured Testnet public destination are required. Demo providers start without one. Never enter a secret key here.</p>
 
     {prepared && <section className="mt-4 rounded-lg border border-slate-200 bg-white p-3" aria-label="Review Stellar transaction before signing">
       <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-bold text-forest-900">Review before signing</h3><span className="text-[10px] font-bold uppercase text-slate-500">{phaseLabel}</span></div>
+      {!direct && <section className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3" aria-label="NGN to XLM quotation">
+        <h4 className="text-xs font-bold text-amber-900">NGN plan quotation · demonstration only</h4>
+        <dl className="mt-2 grid gap-2 text-[11px] leading-4 text-amber-900 sm:grid-cols-2">
+          <div><dt className="font-bold">NGN plan price</dt><dd>{formatNGN(prepared.payment.amountNGN ?? quote?.amountNGN)}</dd></div>
+          <div><dt className="font-bold">Equivalent XLM</dt><dd className="font-mono">{quotedXlm ?? '—'} XLM</dd></div>
+          <div><dt className="font-bold">Demonstration rate</dt><dd>{quoteRate ? `₦${quoteRate} NGN per XLM` : 'Backend demonstration rate'}</dd></div>
+          <div><dt className="font-bold">Estimated Stellar network fee</dt><dd className="font-mono">{networkFee ? `${networkFee} XLM` : '—'}</dd></div>
+          {quoteId && <div className="sm:col-span-2"><dt className="font-bold">Quote ID</dt><dd className="break-all font-mono">{quoteId}</dd></div>}
+          {quoteExpiry && <div className="sm:col-span-2"><dt className="font-bold">Quote expires</dt><dd>{formatDateTime(quoteExpiry)}</dd></div>}
+        </dl>
+        <p className="mt-2 text-[10px] leading-4 text-amber-800">The rate is demonstration-only, not a real exchange or redemption guarantee. Testnet XLM has no real naira value, and a provider does not receive naira through this transaction.</p>
+      </section>}
       <dl className="mt-2 grid gap-2 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
         <div><dt className="font-bold text-slate-500">{direct ? 'Direct provider payment' : 'Plan / request'}</dt><dd>{direct ? providerName : `${prepared.payment.planName ?? 'Plan'} · ${requestId}`}</dd></div>
         {direct && provider && <>
@@ -236,6 +293,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
         </>}
         <div><dt className="font-bold text-slate-500">Network / asset</dt><dd>Stellar Testnet · {prepared.asset}</dd></div>
         <div><dt className="font-bold text-slate-500">Amount</dt><dd className="font-mono">{prepared.amount} XLM</dd></div>
+        {direct && <div><dt className="font-bold text-slate-500">Estimated Stellar network fee</dt><dd className="font-mono">{networkFee ? `${networkFee} XLM` : '—'}</dd></div>}
         <div><dt className="font-bold text-slate-500">Memo</dt><dd className="font-mono">{prepared.memo}</dd></div>
         <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Consumer source</dt><dd className="break-all font-mono">{prepared.source}</dd></div>
         <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Provider destination</dt><dd className="break-all font-mono">{prepared.destination}</dd></div>

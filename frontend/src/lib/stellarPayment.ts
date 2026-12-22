@@ -17,8 +17,13 @@ type SubmitRequest = (
 export async function submitSignedStellarPayment(
   paymentId: string,
   signedXdr: string,
+  requestOrQuoteId: SubmitRequest | string = api,
   request: SubmitRequest = api,
 ): Promise<StellarSubmissionResult> {
   if (!signedXdr) throw new Error('A signed transaction is required before submission.');
-  return request(`/payments/${paymentId}/stellar/submit`, json({ signedXdr }));
+  // Preserve the original (paymentId, signedXdr, request) test/client API while
+  // allowing the panel to bind a server-issued quote to submission.
+  const quoteId = typeof requestOrQuoteId === 'string' ? requestOrQuoteId : undefined;
+  const submitRequest = typeof requestOrQuoteId === 'function' ? requestOrQuoteId : request;
+  return submitRequest(`/payments/${paymentId}/stellar/submit`, json({ signedXdr, ...(quoteId ? { quoteId } : {}) }));
 }

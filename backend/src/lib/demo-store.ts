@@ -3,8 +3,12 @@ import { DEMO_PROVIDERS, DEMO_REVIEWS } from './demo-data.js';
 import { DomainError } from './errors.js';
 import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
 import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import {
+  assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
+} from './quotes.js';
+import { formatStellarUnits } from './xlm.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderFilters, ProviderInput, RequestStatus, Review, Service, ServiceInput,
   Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
   SorobanPaymentStatus, SorobanRecord,
@@ -33,6 +37,7 @@ export class DemoStore implements Store {
   private requests = new Map<string, ConnectionRequest>();
   private subscriptions = new Map<string, Subscription>();
   private payments = new Map<string, Payment>();
+  private quotes = new Map<string, PaymentQuote>();
   private sorobanRecords = new Map<string, SorobanRecord>();
   private sorobanInvocations = new Map<string, SorobanInvocation>();
   private reviews: Review[] = clone(DEMO_REVIEWS);
@@ -361,12 +366,56 @@ export class DemoStore implements Store {
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${payment.id}; no blockchain transaction`);
     return clone(payment);
   }
-  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment> {
+  async createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote> {
     const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
     if (!provider.stellarPublicKey) throw new DomainError(provider.demo ? 'This demo provider has no Stellar destination. Configure a real Testnet public address in the provider profile.' : 'This provider has not configured a Stellar destination.', 409);
+    if (!isValidStellarAddress(provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
+    const converted = convertNgNToXlm(plan.priceNGN);
+    const quote: PaymentQuote = {
+      ...converted,
+      requestId: request.id, planId: plan.id, planName: plan.name,
+      consumerId: input.consumer.id, consumerProfileId: request.consumerId,
+      providerId: request.providerId, source: input.source, destination: provider.stellarPublicKey,
+      amountNGN: plan.priceNGN,
+      networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS),
+      networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+    };
+    this.quotes.set(quote.quoteId, quote);
+    return clone(quote);
+  }
+  async findStellarQuote(quoteId: string): Promise<PaymentQuote | undefined> {
+    const quote = this.quotes.get(quoteId);
+    return quote ? clone(quote) : undefined;
+  }
+  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment> {
+    const { request, provider, plan } = await this.payableRequest(input.consumer, input.requestId);
+    const quote = clone(input.quote ?? await this.createStellarQuote(input));
+    assertQuoteNotExpired(quote);
+    if (quote.requestId !== request.id || quote.planId !== plan.id || quote.planName !== plan.name || quote.providerId !== provider.id
+      || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== request.consumerId || quote.source !== input.source
+      || quote.destination !== provider.stellarPublicKey || quote.amountNGN !== plan.priceNGN) {
+      throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
+    }
+    if ([...this.payments.values()].some((item) => item.stellarQuoteId === quote.quoteId)) {
+      throw new DomainError('This quote has already been used to prepare a payment.', 409);
+    }
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const payment: Payment = { id: paymentId, requestId: request.id, planId: plan.id, planName: plan.name, paymentType: 'request', providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId, amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now() };
+    // The legacy amountAsset argument is intentionally not used here. The
+    // server-issued quote is the only source of a request-linked XLM amount.
+    const payment: Payment = {
+      id: paymentId, requestId: request.id, planId: plan.id, planName: plan.name, paymentType: 'request',
+      providerName: provider.name, consumerId: request.consumerId, providerId: request.providerId,
+      amountNGN: plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
+      status: 'Pending', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: quote.createdAt, stellarQuoteExpiresAt: quote.expiresAt,
+      stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
+      stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
+      createdAt: now(), updatedAt: now(),
+    };
     this.payments.set(payment.id, payment);
+    this.quotes.set(quote.quoteId, quote);
     return clone(payment);
   }
   async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
@@ -385,7 +434,10 @@ export class DemoStore implements Store {
       consumerId: input.consumer.id, providerId: provider.id, amountNGN: null,
       asset: 'XLM', amountAsset: input.amountAsset, status: 'Pending', network: 'testnet', demo: false,
       stellarSource: input.source, stellarDestination: provider.stellarPublicKey,
-      stellarMemo: `PC-${paymentId}`, createdAt: now(), updatedAt: now(),
+      stellarMemo: `PC-${paymentId}`,
+      stellarNetworkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS),
+      stellarNetworkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+      createdAt: now(), updatedAt: now(),
     };
     this.payments.set(payment.id, payment);
     return clone(payment);
@@ -427,6 +479,29 @@ export class DemoStore implements Store {
       const other = [...this.payments.values()].find((item) => item.id !== paymentId && item.stellarPreparedHash === input.stellarPreparedHash);
       if (other) throw new DomainError('This prepared transaction is already attached to another payment.', 409);
       payment.stellarPreparedHash = input.stellarPreparedHash;
+    }
+    if (input.stellarActualXlm !== undefined) {
+      const actual = normalizeStellarAmount(input.stellarActualXlm);
+      if (payment.stellarQuotedXlm && actual !== normalizeStellarAmount(payment.stellarQuotedXlm)) {
+        throw new DomainError('The submitted XLM amount cannot differ from the quotation.', 409);
+      }
+      if (payment.stellarActualXlm && payment.stellarActualXlm !== actual) {
+        throw new DomainError('The actual submitted XLM amount is immutable.', 409);
+      }
+      payment.stellarActualXlm = actual;
+    }
+    if (input.stellarNetworkFeeStroops !== undefined) {
+      if (!/^\d+$/.test(input.stellarNetworkFeeStroops)) throw new DomainError('The network fee must be integer stroops.', 400);
+      const fee = formatStellarUnits(input.stellarNetworkFeeStroops);
+      if (payment.stellarNetworkFeeStroops && payment.stellarNetworkFeeStroops !== input.stellarNetworkFeeStroops
+        && !(payment.status === 'Pending' && !payment.stellarTxHash)) {
+        throw new DomainError('The prepared network fee is immutable.', 409);
+      }
+      if (input.stellarNetworkFee !== undefined && input.stellarNetworkFee !== fee) {
+        throw new DomainError('The network fee XLM and stroop values do not match.', 400);
+      }
+      payment.stellarNetworkFeeStroops = input.stellarNetworkFeeStroops;
+      payment.stellarNetworkFee = fee;
     }
     if (input.ledger !== undefined) payment.ledger = input.ledger;
     payment.status = input.status;

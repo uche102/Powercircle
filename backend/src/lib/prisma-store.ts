@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { DomainError } from './errors.js';
 import { canTransitionPayment, paymentRequiresTransactionHash } from './payment.js';
 import { isValidStellarAddress, normalizeStellarAmount } from './stellar.js';
+import {
+  assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
+} from './quotes.js';
+import { formatStellarUnits } from './xlm.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentUpdate, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
   VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
@@ -90,12 +94,30 @@ function sorobanInvocationFromRecord(record: any): SorobanInvocation {
     ledger: record.ledger ?? undefined, error: record.error ?? undefined, createdAt: iso(record.createdAt),
   };
 }
+function quoteFromRecord(record: any): PaymentQuote {
+  return {
+    quoteId: record.quoteId, requestId: record.requestId, planId: record.planId, planName: record.planName,
+    consumerId: record.consumerId, consumerProfileId: record.consumerProfileId, providerId: record.providerId,
+    source: record.source, destination: record.destination, amountNGN: record.amountNGN,
+    ngnPerXlm: record.ngnPerXlm, amountXlm: record.amountXlm,
+    networkFee: record.networkFee, networkFeeStroops: record.networkFeeStroops,
+    createdAt: iso(record.createdAt), expiresAt: iso(record.expiresAt),
+  };
+}
 function paymentFromRecord(record: any): Payment {
   return {
     id: record.id, requestId: record.requestId ?? undefined,
     planId: record.planId ?? record.request?.planId ?? record.plan?.id,
     planName: record.planName ?? record.request?.plan?.name ?? record.plan?.name,
     paymentType: record.paymentType === 'direct' ? 'direct' : 'request',
+    stellarQuoteId: record.stellarQuoteId ?? undefined,
+    stellarQuoteCreatedAt: record.stellarQuoteCreatedAt ? iso(record.stellarQuoteCreatedAt) : undefined,
+    stellarQuoteExpiresAt: record.stellarQuoteExpiresAt ? iso(record.stellarQuoteExpiresAt) : undefined,
+    stellarNgNPerXlm: record.stellarNgNPerXlm ?? undefined,
+    stellarQuotedXlm: record.stellarQuotedXlm ?? undefined,
+    stellarActualXlm: record.stellarActualXlm ?? undefined,
+    stellarNetworkFee: record.stellarNetworkFee ?? undefined,
+    stellarNetworkFeeStroops: record.stellarNetworkFeeStroops ?? undefined,
     providerName: record.provider?.name ?? record.providerName,
     providerCategory: record.provider?.category ? categoryFromDb[record.provider.category as keyof typeof categoryFromDb] : undefined,
     providerVerification: record.provider?.verification ? verificationFromDb[record.provider.verification as keyof typeof verificationFromDb] : undefined,
@@ -134,10 +156,17 @@ export class PrismaStore implements Store {
         available: input.provider.available, stellarPublicKey: input.provider.stellarPublicKey,
         serviceAreas: { create: input.provider.serviceAreas.flatMap((area) => area.cities.map((city) => ({ state: area.state, city }))) },
       } } : undefined,
-    }, include: { consumerProfile: true, providerProfile: true } });
-    if (input.role === 'provider' && input.provider) await this.db.verificationRecord.create({ data: { providerId: record.providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
-    await this.addAudit(userFromRecord(record), 'account.registered', `${input.role} account ${record.email}`);
-    return userFromRecord(record);
+    } });
+    if (input.role === 'provider' && input.provider) {
+      const providerProfile = await this.db.providerProfile.findUnique({ where: { userId: record.id } });
+      if (!providerProfile) throw new Error('The provider profile was not created.');
+      await this.db.verificationRecord.create({ data: { providerId: providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
+    }
+    // Fetch relations after the nested write; Prisma otherwise runs those reads
+    // concurrently on one connection inside its implicit transaction.
+    const created = await this.db.user.findUnique({ where: { id: record.id }, include: { consumerProfile: true, providerProfile: true } });
+    await this.addAudit(userFromRecord(created), 'account.registered', `${input.role} account ${record.email}`);
+    return userFromRecord(created);
   }
   async updateUserLocation(userId: string, state: string, city: string): Promise<User> {
     await this.db.consumerProfile.update({ where: { userId }, data: { state, city } });
@@ -180,7 +209,7 @@ export class PrismaStore implements Store {
   async createService(userId: string, input: ServiceInput): Promise<Service> {
     const provider = await this.db.providerProfile.findUnique({ where: { userId } });
     if (!provider) throw new DomainError('Provider profile not found.', 404);
-    const record = await this.db.electricService.create({ data: { providerId: provider.id, name: input.name, description: input.description, category: categoryToDb[input.category], requirements: input.requirements, residential: input.residential, commercial: input.commercial, available: input.available }, include: { plans: true } });
+    const record = await this.db.electricService.create({ data: { providerId: provider.id, name: input.name, description: input.description, category: categoryToDb[input.category], requirements: input.requirements, residential: input.residential, commercial: input.commercial, available: input.available } });
     return { id: record.id, name: record.name, description: record.description, category: input.category, residential: record.residential, commercial: record.commercial, available: record.available, requirements: input.requirements, plans: [] };
   }
   async updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service> {
@@ -192,8 +221,8 @@ export class PrismaStore implements Store {
       ...(input.category !== undefined ? { category: categoryToDb[input.category] } : {}), ...(input.requirements !== undefined ? { requirements: input.requirements } : {}),
       ...(input.residential !== undefined ? { residential: input.residential } : {}), ...(input.commercial !== undefined ? { commercial: input.commercial } : {}),
       ...(input.available !== undefined ? { available: input.available } : {}),
-    }, include: { plans: true } });
-    return { id: record.id, name: record.name, description: record.description, category: input.category ?? categoryFromDb[record.category as keyof typeof categoryFromDb], residential: record.residential, commercial: record.commercial, available: record.available, requirements: jsonArray(record.requirements), plans: record.plans.map(planFromRecord) };
+    } });
+    return { id: record.id, name: record.name, description: record.description, category: input.category ?? categoryFromDb[record.category as keyof typeof categoryFromDb], residential: record.residential, commercial: record.commercial, available: record.available, requirements: jsonArray(record.requirements), plans: service.plans.map(planFromRecord) };
   }
   async createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan> {
     const provider = await this.db.providerProfile.findUnique({ where: { userId } });
@@ -230,9 +259,10 @@ export class PrismaStore implements Store {
     if (!listed.serviceAreas.some((area) => area.state === input.state && area.cities.includes(input.city))) throw new DomainError('This provider does not serve the selected location.', 409);
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
-    const record = await this.db.connectionRequest.create({ data: { consumerId: consumer.id, providerId: provider.id, planId: input.planId, state: input.state, city: input.city, address: input.address, note: input.note }, include: requestInclude });
+    const record = await this.db.connectionRequest.create({ data: { consumerId: consumer.id, providerId: provider.id, planId: input.planId, state: input.state, city: input.city, address: input.address, note: input.note } });
+    const created = await this.db.connectionRequest.findUnique({ where: { id: record.id }, include: requestInclude });
     await this.addAudit(input.consumer, 'request.created', `${record.id} → ${provider.name}`);
-    return requestFromRecord(record);
+    return requestFromRecord(created);
   }
   async transitionRequest(requestId: string, status: RequestStatus, actor: User): Promise<ConnectionRequest> {
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: requestInclude });
@@ -267,7 +297,8 @@ export class PrismaStore implements Store {
       if (!['provider', 'admin'].includes(actor.role)) throw new DomainError('Only consumers, providers or administrators can manage subscriptions.', 403);
     }
     const dbStatus = status === 'Active' ? 'ACTIVE' : status === 'Paused' ? 'PAUSED' : 'ENDED';
-    const record = await this.db.subscription.update({ where: { id: subscriptionId }, data: { status: dbStatus, ...(status === 'Ended' ? { endedAt: new Date() } : {}) }, include: { consumer: { include: { user: true } }, provider: true, plan: true } });
+    await this.db.subscription.update({ where: { id: subscriptionId }, data: { status: dbStatus, ...(status === 'Ended' ? { endedAt: new Date() } : {}) } });
+    const record = await this.db.subscription.findUnique({ where: { id: subscriptionId }, include: { consumer: { include: { user: true } }, provider: true, plan: true } });
     await this.addAudit(actor, 'subscription.status_changed', `${subscriptionId} → ${status}`);
     return { id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status, startedAt: iso(record.startedAt) };
   }
@@ -397,16 +428,64 @@ export class PrismaStore implements Store {
   }
   async createDemoPayment(input: { consumer: User; requestId: string }): Promise<Payment> {
     const record = await this.payableRequest(input.consumer, input.requestId);
-    const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true }, include: paymentInclude });
+    const created = await this.db.payment.create({ data: { requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'DEMO-NGN', amountAsset: `${record.plan.priceNGN} DEMO-NGN`, status: 'DEMO_RECORDED', network: 'demo', demo: true } });
+    const payment = await this.db.payment.findUnique({ where: { id: created.id }, include: paymentInclude });
     await this.addAudit(input.consumer, 'payment.demo_recorded', `${created.id}; no blockchain transaction`);
-    return paymentFromRecord(created);
+    return paymentFromRecord(payment);
   }
-  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string }): Promise<Payment> {
+  async createStellarQuote(input: { consumer: User; requestId: string; source: string }): Promise<PaymentQuote> {
     const record = await this.payableRequest(input.consumer, input.requestId);
     if (!record.provider.stellarPublicKey) throw new DomainError('This provider has not configured a Stellar destination.', 409);
+    if (!isValidStellarAddress(record.provider.stellarPublicKey)) throw new DomainError('The provider Stellar destination is invalid.', 409);
+    if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
+    const converted = convertNgNToXlm(record.plan.priceNGN);
+    const quote: PaymentQuote = {
+      ...converted, requestId: record.id, planId: record.planId, planName: record.plan.name,
+      consumerId: input.consumer.id, consumerProfileId: record.consumerId,
+      providerId: record.providerId, source: input.source, destination: record.provider.stellarPublicKey,
+      amountNGN: record.plan.priceNGN,
+      networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+    };
+    const created = await this.db.paymentQuote.create({ data: {
+      quoteId: quote.quoteId, requestId: quote.requestId, planId: quote.planId, planName: quote.planName,
+      consumerId: quote.consumerId, consumerProfileId: quote.consumerProfileId, providerId: quote.providerId,
+      source: quote.source, destination: quote.destination, amountNGN: quote.amountNGN,
+      ngnPerXlm: quote.ngnPerXlm, amountXlm: quote.amountXlm,
+      networkFee: quote.networkFee, networkFeeStroops: quote.networkFeeStroops,
+      createdAt: new Date(quote.createdAt), expiresAt: new Date(quote.expiresAt),
+    } });
+    return quoteFromRecord(created);
+  }
+  async findStellarQuote(quoteId: string): Promise<PaymentQuote | undefined> {
+    const record = await this.db.paymentQuote.findUnique({ where: { quoteId } });
+    return record ? quoteFromRecord(record) : undefined;
+  }
+  async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment> {
+    const record = await this.payableRequest(input.consumer, input.requestId);
+    const quote = input.quote ?? await this.createStellarQuote(input);
+    assertQuoteNotExpired(quote);
+    if (quote.requestId !== record.id || quote.planId !== record.planId || quote.planName !== record.plan.name || quote.providerId !== record.providerId
+      || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== record.consumerId || quote.source !== input.source
+      || quote.destination !== record.provider.stellarPublicKey || quote.amountNGN !== record.plan.priceNGN) {
+      throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
+    }
+    const existing = await this.db.payment.findUnique({ where: { stellarQuoteId: quote.quoteId } });
+    if (existing) throw new DomainError('This quote has already been used to prepare a payment.', 409);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const created = await this.db.payment.create({ data: { id: paymentId, requestId: record.id, planId: record.planId, planName: record.plan.name, paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId, amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false, stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}` }, include: paymentInclude });
-    return paymentFromRecord(created);
+    // Request-linked amounts always come from the backend quote, never the
+    // legacy browser amountAsset argument.
+    await this.db.payment.create({ data: {
+      id: paymentId, requestId: record.id, planId: record.planId, planName: record.plan.name,
+      paymentType: 'request', consumerId: record.consumerId, providerId: record.providerId,
+      amountNGN: record.plan.priceNGN, asset: 'XLM', amountAsset: quote.amountXlm,
+      status: 'PENDING', network: 'testnet', demo: false,
+      stellarSource: input.source, stellarDestination: record.provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
+      stellarQuoteId: quote.quoteId, stellarQuoteCreatedAt: new Date(quote.createdAt), stellarQuoteExpiresAt: new Date(quote.expiresAt),
+      stellarNgNPerXlm: quote.ngnPerXlm, stellarQuotedXlm: quote.amountXlm,
+      stellarNetworkFee: quote.networkFee, stellarNetworkFeeStroops: quote.networkFeeStroops,
+    } });
+    const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
+    return paymentFromRecord(payment);
   }
   async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset: string }): Promise<Payment> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
@@ -420,13 +499,15 @@ export class PrismaStore implements Store {
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
     const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
-    const created = await this.db.payment.create({ data: {
+    await this.db.payment.create({ data: {
       id: paymentId, requestId: null, planId: null, planName: null, paymentType: 'direct',
       consumerId: consumer.id, providerId: provider.id, amountNGN: null,
       asset: 'XLM', amountAsset: input.amountAsset, status: 'PENDING', network: 'testnet', demo: false,
       stellarSource: input.source, stellarDestination: provider.stellarPublicKey, stellarMemo: `PC-${paymentId}`,
-    }, include: paymentInclude });
-    return paymentFromRecord(created);
+      stellarNetworkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), stellarNetworkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
+    } });
+    const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
+    return paymentFromRecord(payment);
   }
   async updatePayment(paymentId: string, input: PaymentUpdate): Promise<Payment> {
     const currentRecord = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
@@ -459,13 +540,34 @@ export class PrismaStore implements Store {
       && !(current.status === 'Pending' && !current.stellarTxHash)) {
       throw new DomainError('Prepare the payment again instead of replacing its transaction hash.', 409);
     }
+    if (input.stellarActualXlm !== undefined) {
+      const actual = normalizeStellarAmount(input.stellarActualXlm);
+      if (current.stellarQuotedXlm && actual !== normalizeStellarAmount(current.stellarQuotedXlm)) {
+        throw new DomainError('The submitted XLM amount cannot differ from the quotation.', 409);
+      }
+      if (current.stellarActualXlm && current.stellarActualXlm !== actual) throw new DomainError('The actual submitted XLM amount is immutable.', 409);
+    }
+    if (input.stellarNetworkFeeStroops !== undefined) {
+      if (!/^\d+$/.test(input.stellarNetworkFeeStroops)) throw new DomainError('The network fee must be integer stroops.', 400);
+      const fee = formatStellarUnits(input.stellarNetworkFeeStroops);
+      if (current.stellarNetworkFeeStroops && current.stellarNetworkFeeStroops !== input.stellarNetworkFeeStroops
+        && !(current.status === 'Pending' && !current.stellarTxHash)) {
+        throw new DomainError('The prepared network fee is immutable.', 409);
+      }
+      if (input.stellarNetworkFee !== undefined && input.stellarNetworkFee !== fee) throw new DomainError('The network fee XLM and stroop values do not match.', 400);
+    }
     try {
-      const record = await this.db.$transaction(async (tx: any) => {
+      await this.db.$transaction(async (tx: any) => {
         const guard: any = { id: paymentId };
         if (input.expectedStatus !== undefined) guard.status = paymentToDb[input.expectedStatus];
         if (input.expectedTxHash !== undefined) guard.stellar = { is: expectedHash ? { txHash: expectedHash } : null };
         const data: any = { status: paymentToDb[input.status] };
         if (input.stellarPreparedHash !== undefined) data.stellarPreparedHash = input.stellarPreparedHash;
+        if (input.stellarActualXlm !== undefined) data.stellarActualXlm = normalizeStellarAmount(input.stellarActualXlm);
+        if (input.stellarNetworkFeeStroops !== undefined) {
+          data.stellarNetworkFeeStroops = input.stellarNetworkFeeStroops;
+          data.stellarNetworkFee = formatStellarUnits(input.stellarNetworkFeeStroops);
+        }
         const claimed = await tx.payment.updateMany({ where: guard, data });
         if (claimed.count !== 1) throw new DomainError('This payment changed while it was being processed. Reload before retrying.', 409);
         const txHash = input.stellarTxHash ?? currentRecord.stellar?.txHash;
@@ -479,8 +581,10 @@ export class PrismaStore implements Store {
         } else if (currentRecord.stellar) {
           await tx.stellarTransaction.update({ where: { paymentId }, data: { status: paymentToDb[input.status], ledger: input.ledger ?? currentRecord.stellar.ledger } });
         }
-        return tx.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
       });
+      // Load relations after commit. Including every relation inside the
+      // interactive transaction can issue concurrent queries on one pg client.
+      const record = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
       await this.addAudit(undefined, 'payment.status_changed', `${paymentId} → ${input.status}${input.stellarTxHash ? ` ${input.stellarTxHash}` : ''}`);
       return paymentFromRecord(record);
     } catch (error: any) {

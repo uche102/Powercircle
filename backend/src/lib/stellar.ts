@@ -5,6 +5,10 @@ import {
 } from '@stellar/stellar-sdk';
 import type { Payment } from '../types.js';
 import { DomainError } from './errors.js';
+import { assertQuoteMatchesPayment } from './quotes.js';
+import { formatStellarUnits, normalizeStellarAmount } from './xlm.js';
+
+export { normalizeStellarAmount } from './xlm.js';
 
 const network = process.env.STELLAR_NETWORK || 'testnet';
 const horizonUrl = process.env.STELLAR_HORIZON_URL || 'https://horizon-testnet.stellar.org';
@@ -37,28 +41,25 @@ export function memoText(value: unknown): string {
   return '';
 }
 
-/** Compare exact seven-decimal values without floating-point rounding. */
-export function normalizeStellarAmount(value: string): string {
-  if (!/^\d+(\.\d{1,7})?$/.test(value)) throw new DomainError('Enter a positive Stellar amount with at most seven decimal places.', 400);
-  const [whole, fraction = ''] = value.split('.');
-  const normalizedWhole = whole.replace(/^0+/, '') || '0';
-  const normalizedFraction = fraction.padEnd(7, '0');
-  const scaled = BigInt(normalizedWhole + normalizedFraction);
-  if (scaled <= 0n || scaled > 9223372036854775807n) throw new DomainError('Enter a positive Stellar amount within the network limit.', 400);
-  return `${normalizedWhole}.${normalizedFraction}`;
-}
-
 function canonicalAmountMatches(actual: string, expected: string): boolean {
   try { return normalizeStellarAmount(actual) === normalizeStellarAmount(expected); } catch { return false; }
 }
 
 function validatePaymentRouting(payment: Payment) {
   if (payment.demo || payment.network !== 'testnet' || payment.asset !== 'XLM') throw new DomainError('This record is not an optional Stellar Testnet XLM payment.', 409);
-  if (payment.paymentType === 'direct' && (payment.requestId || payment.planId || payment.planName || payment.amountNGN != null)) {
-    throw new DomainError('Direct payments cannot contain a request/plan snapshot or naira amount.', 409);
+  if (payment.paymentType === 'direct' && (payment.requestId || payment.planId || payment.planName || payment.amountNGN != null
+    || payment.stellarQuoteId || payment.stellarQuoteCreatedAt || payment.stellarQuoteExpiresAt
+    || payment.stellarQuotedXlm || payment.stellarNgNPerXlm)) {
+    throw new DomainError('Direct payments cannot contain a request/plan snapshot, naira amount, or NGN quote.', 409);
   }
   if (payment.paymentType !== 'direct' && !payment.requestId) {
     throw new DomainError('Request-linked payments require their original request ID.', 409);
+  }
+  // Quoted payments are bound for the whole lifecycle. Expiry is enforced by
+  // the submission route, not by reconciliation of an existing chain hash.
+  if (payment.paymentType !== 'direct' && (payment.stellarQuoteId || payment.stellarQuotedXlm
+    || payment.stellarNgNPerXlm || payment.stellarQuoteExpiresAt)) {
+    assertQuoteMatchesPayment(payment, { enforceExpiry: false });
   }
   if (!payment.stellarSource || !payment.stellarDestination || !payment.stellarMemo) throw new DomainError('Payment is missing Stellar routing details.', 409);
   validateAddress(payment.stellarSource, 'Consumer address');
@@ -77,12 +78,22 @@ function validHash(value: string) {
 
 export async function prepareStellarPayment(payment: Payment, horizon: Horizon.Server = server()) {
   validatePaymentRouting(payment);
+  if (payment.paymentType !== 'direct' && payment.stellarQuoteId) {
+    assertQuoteMatchesPayment(payment, { quoteId: payment.stellarQuoteId });
+  }
   let account;
   try { account = await horizon.loadAccount(payment.stellarSource!); }
   catch { throw new DomainError('The consumer Testnet account could not be loaded. Fund it through VARIAL or Friendbot first.', 409); }
+  let baseFee: string;
+  try {
+    baseFee = String(await horizon.fetchBaseFee().catch(() => BASE_FEE));
+    if (!/^\d+$/.test(baseFee) || BigInt(baseFee) <= 0n) throw new Error('invalid base fee');
+  } catch {
+    throw new DomainError('Horizon returned an invalid Stellar network fee estimate.', 502);
+  }
   let transaction: Transaction;
   try {
-    transaction = new TransactionBuilder(account, { fee: String(await horizon.fetchBaseFee().catch(() => BASE_FEE)), networkPassphrase: passphrase })
+    transaction = new TransactionBuilder(account, { fee: baseFee, networkPassphrase: passphrase })
       .addOperation(Operation.payment({ destination: payment.stellarDestination!, asset: Asset.native(), amount: normalizeStellarAmount(payment.amountAsset) }))
       .addMemo(Memo.text(payment.stellarMemo!))
       .setTimeout(300)
@@ -91,6 +102,7 @@ export async function prepareStellarPayment(payment: Payment, horizon: Horizon.S
     if (error instanceof DomainError) throw error;
     throw new DomainError('The Stellar transaction could not be prepared. Check the amount, destination and memo.', 400);
   }
+  const feeStroops = stellarTransactionFeeStroops(transaction);
   return {
     paymentId: payment.id,
     unsignedXdr: transaction.toXDR(),
@@ -102,7 +114,26 @@ export async function prepareStellarPayment(payment: Payment, horizon: Horizon.S
     asset: 'XLM' as const,
     amount: payment.amountAsset,
     memo: payment.stellarMemo!,
+    networkFee: formatStellarUnits(feeStroops),
+    networkFeeStroops: feeStroops,
   };
+}
+
+export function stellarTransactionAmount(transaction: Transaction): string {
+  const operation = transaction.operations[0];
+  if (!operation || operation.type !== 'payment') throw new DomainError('The transaction does not contain a payment operation.', 400);
+  return normalizeStellarAmount(operation.amount);
+}
+
+export function stellarTransactionFeeStroops(transaction: Transaction): string {
+  try {
+    if (typeof transaction.fee === 'number' && !Number.isSafeInteger(transaction.fee)) throw new Error('unsafe fee');
+    const fee = BigInt(transaction.fee);
+    if (fee <= 0n) throw new Error('non-positive fee');
+    return fee.toString();
+  } catch {
+    throw new DomainError('The signed transaction has an invalid network fee.', 400);
+  }
 }
 
 /** Decode and validate the exact semantic payment before any network submission. */
@@ -119,6 +150,9 @@ export function decodeAndValidateStellarPayment(payment: Payment, signedXdr: str
   if (paymentOperation.source && paymentOperation.source !== payment.stellarSource) throw new DomainError('Signed transaction operation source does not match.', 400);
   if (operation.destination !== payment.stellarDestination || operation.asset?.isNative() !== true || normalizeStellarAmount(operation.amount) !== normalizeStellarAmount(payment.amountAsset)) throw new DomainError('Signed transaction amount, asset or destination does not match.', 400);
   if (transaction.memo?.type !== 'text' || memoText(transaction.memo.value) !== payment.stellarMemo) throw new DomainError('Signed transaction memo does not match the payment reference.', 400);
+  if (payment.stellarNetworkFeeStroops && stellarTransactionFeeStroops(transaction) !== payment.stellarNetworkFeeStroops) {
+    throw new DomainError('Signed transaction network fee does not match the backend-prepared transaction.', 409);
+  }
   return transaction;
 }
 
