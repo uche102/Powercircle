@@ -10,9 +10,16 @@
   - `20261222080339 / powercircle_baseline_20261220000000`
   - `20261222080351 / powercircle_ngn_quotes_20261221000000`
   These are dashboard migration records, not Prisma migration directory IDs.
-- `public._prisma_migrations` was **not present** in Supabase. Supabase had 18
-  public tables and 167 public columns. Therefore no production Prisma
-  applied-status or checksum row could be verified yet.
+- Initially, `public._prisma_migrations` was **not present** in Supabase. Supabase
+  had 18 public tables and 167 public columns, so no production Prisma
+  applied-status or checksum row could be verified at that point.
+- After the approved history-only baseline, `public._prisma_migrations` exists
+  with exactly two rows. Both are finished, not rolled back, have
+  `applied_steps_count = 1`, and match the checked-in SHA-256 values below. The
+  write used the locally verified SQL-equivalent transaction through the
+  Supabase connector because no direct database URL/CLI connection was
+  available. No application-table DDL was performed; the application schema
+  fingerprint remained `363aab2d9e514403c6a4a0a2ee4f117e`.
 - The checked-in migration SHA-256 values are:
   - `20261220000000_init`:
     `e33b6651ed1a31b2d02a607c84e246e2d7fb6512130071d9708fd03a4ef269cb`
@@ -41,9 +48,10 @@
   provider/plan/request/payment CRUD, NGN quote creation/retrieval, exact decimal
   payment history, and persistence across an API restart; it did not call
   Horizon or submit a transaction.
-- These were local/disposable verification results. **No Supabase migration
-  history write, production deploy, real Stellar transaction, or account funding
-  was performed.**
+- The schema, build, and API smoke results were local/disposable except for the
+  explicitly approved Supabase history-only transaction described above. **No
+  application-table DDL, production deploy, real Stellar transaction, or account
+  funding was performed.**
 
 ## Render web service
 
@@ -120,18 +128,21 @@ new preview origin to `CORS_ORIGIN` explicitly rather than guessing a URL.
 
 ## Safe Supabase migration procedure
 
-The schema parity evidence supports a **proposed** baseline, but production
-history writes still require explicit approval. Do not run the following against
-Supabase until that approval and a final drift check have been completed.
+**Current project:** the approved history-only baseline has been applied and
+read back. Do **not** rerun `migrate resolve` for these two migrations; their
+rows already exist. The real Prisma CLI status and no-op deploy check remain a
+manual step because this sandbox has no direct Supabase URL.
 
-1. Confirm the target is project `ngvkliswentffqgngtxr`, take a database backup,
-   pause application deploys, and ensure no failed/rolled-back Prisma migration
-   rows are being hidden. Use the direct URL in `DIRECT_URL`; never paste its
-   value into documentation or shell history.
-2. Run `docs/prisma-schema-parity.sql` against Supabase and against a fresh local
-   database built from the two checked-in migrations. Stop on any difference.
-   Also inspect `public._prisma_migrations` if it exists; do not update or delete
-   existing rows to make a mismatch disappear.
+### Procedure for a future or unbaselined database
+
+1. Confirm the target database, take a backup, pause application deploys, and
+   ensure no failed/rolled-back Prisma migration rows are being hidden. Use the
+   direct URL in `DIRECT_URL`; never paste its value into documentation or shell
+   history.
+2. Run `docs/prisma-schema-parity.sql` against the target and against a fresh
+   local database built from the two checked-in migrations. Stop on any
+   difference. Also inspect `public._prisma_migrations` if it exists; do not
+   update or delete existing rows to make a mismatch disappear.
 3. In an environment with Prisma engine access, from `backend`, with `DIRECT_URL`
    supplied through the secret environment, inspect status:
 
@@ -139,8 +150,8 @@ Supabase until that approval and a final drift check have been completed.
    npx prisma migrate status
    ```
 
-4. Only after steps 1–3 pass, record the already-applied schema history without
-   executing either migration SQL file:
+4. Only after the parity and status checks pass, record the already-applied
+   schema history without executing either migration SQL file:
 
    ```bash
    npx prisma migrate resolve --applied 20261220000000_init
@@ -151,16 +162,18 @@ Supabase until that approval and a final drift check have been completed.
    These commands write Prisma migration-history rows; they do not recreate or
    reapply application tables. Verify both names, the SHA-256 values listed
    above, finished timestamps, and absence of rollback timestamps.
-5. Run `npx prisma migrate deploy` only after the status review. For this
+5. Run `npx prisma migrate deploy` only after the status review. For an
    already-migrated database it should report zero newly applied migrations. If
    it attempts either migration, reports drift/checksum mismatch, or asks for a
    reset, stop immediately. Never use `migrate reset`, `db push --force-reset`,
    table drops, or manual checksum edits to bypass the check.
 
-The procedure was verified on disposable PostgreSQL databases with Prisma
-7.10.1's schema engine. The sandbox's native Prisma CLI engine download was
-blocked, so the actual production CLI commands remain a manual step in an
-environment with engine access.
+The procedure and the SQL-equivalent history transaction were verified on
+disposable PostgreSQL databases with Prisma 7.10.1's schema engine: the exact
+checksums were retained, the subsequent deploy applied zero migrations, and
+diagnosis reported no edited or failed migrations. The sandbox's native Prisma
+CLI engine download was blocked, so the actual production CLI commands remain a
+manual step in an environment with engine access.
 
 ## Deployed verification and remaining blockers
 
@@ -178,7 +191,9 @@ Still unverified or blocked:
 - Requests to `https://powercircle-api.onrender.com/` and `/api/health` failed
   from this environment; deployed database connectivity and CRUD therefore
   remain unverified.
-- Production Prisma history was not baselined or checksum-verified in this run.
+- Supabase Prisma history rows were created and checksum-verified by readback,
+  but the actual Prisma CLI `migrate status` and zero-migration `migrate deploy`
+  check still need a direct connection and were not executed here.
 - No real Stellar transaction, wallet funding, live Horizon verification, or
   Soroban contract deployment was performed. Contract compilation/live Testnet
   evidence remains a hackathon blocker as described in
