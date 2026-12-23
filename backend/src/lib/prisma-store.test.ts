@@ -147,6 +147,28 @@ describe('PrismaStore shared provider-account queries', () => {
     expect(findMany.mock.calls[1][0].select.providerAccount).toBeUndefined();
     expect(providers).toMatchObject([{ id: 'provider-1', name: 'Provider', evidence: [], serviceAreas: [] }]);
   });
+
+  it('loads directly owned provider dashboards and verification without additive shared-account schema', async () => {
+    const schemaDrift = Object.assign(new Error('column ProviderProfile.providerAccountId does not exist'), { code: 'P2022' });
+    const providerRecord = {
+      id: 'provider-new', userId: 'provider-user', name: 'New Provider', description: 'Provider listing.', category: 'SOLAR',
+      verification: 'PENDING_VERIFICATION', regulatoryNote: 'Pending review.', residential: true, commercial: false,
+      available: false, stellarPublicKey: null, createdAt, updatedAt: createdAt, serviceAreas: [], services: [], reviews: [],
+    };
+    const findMany = vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValueOnce([providerRecord]);
+    const findFirst = vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValueOnce(providerRecord);
+    const store = new PrismaStore({ providerProfile: { findMany, findFirst } });
+
+    const listings = await store.listProviderListings('provider-user');
+    const provider = await store.getProviderByUser('provider-user', 'provider-new');
+
+    expect(findMany.mock.calls[1][0]).toMatchObject({ where: { userId: 'provider-user' } });
+    expect(findMany.mock.calls[1][0].select.providerAccount).toBeUndefined();
+    expect(findFirst.mock.calls[1][0]).toMatchObject({ where: { id: 'provider-new', userId: 'provider-user' } });
+    expect(findFirst.mock.calls[1][0].select.evidence).toBeUndefined();
+    expect(listings).toMatchObject([{ id: 'provider-new', userId: 'provider-user', evidence: [] }]);
+    expect(provider).toMatchObject({ id: 'provider-new', userId: 'provider-user', evidence: [] });
+  });
 });
 
 describe('PrismaStore request conversations', () => {
