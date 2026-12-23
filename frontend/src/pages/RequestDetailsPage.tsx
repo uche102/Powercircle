@@ -17,6 +17,7 @@ export default function RequestDetailsPage() {
   const { id = '' } = useParams();
   const { user } = useAuth();
   const [request, setRequest] = useState<ConnectionRequest | null>(null);
+  const [providerPhone, setProviderPhone] = useState('');
   const [messages, setMessages] = useState<RequestMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -48,6 +49,15 @@ export default function RequestDetailsPage() {
   }, [id]);
 
   useEffect(() => { void loadRequest(); void loadMessages(); }, [loadRequest, loadMessages]);
+  useEffect(() => {
+    if (!request || user?.role !== 'consumer') { setProviderPhone(''); return; }
+    let active = true;
+    setProviderPhone('');
+    api<{ phoneNumber?: string }>(`/providers/${request.providerId}/contact`)
+      .then((result) => { if (active) setProviderPhone(result.phoneNumber || ''); })
+      .catch(() => { if (active) setProviderPhone(''); });
+    return () => { active = false; };
+  }, [request?.providerId, user?.role]);
   useEffect(() => {
     if (chatAvailable !== true) return;
     const timer = window.setInterval(() => { void loadMessages(); }, 8000);
@@ -89,7 +99,7 @@ export default function RequestDetailsPage() {
     </section>
 
     <section className="card p-6" aria-label="Request conversation">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-bold text-forest-900">In-app chat</h2><p className="mt-1 text-xs text-slate-500">Messages are visible only to the consumer and provider on this request.</p></div><button type="button" className="btn-ghost !px-3 !py-2 !text-xs" onClick={() => { void loadMessages(); }}>Refresh</button></div>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-bold text-forest-900">In-app chat</h2><p className="mt-1 text-xs text-slate-500">Messages are visible only to the consumer and provider on this request.</p>{user.role === 'consumer' && <p className="mt-2 text-xs text-slate-600">{providerPhone ? <>Provider-supplied phone: <a className="font-bold text-forest-700 underline" href={`tel:${providerPhone.replace(/[^+0-9]/g, '')}`}>{providerPhone}</a></> : 'No phone number supplied. Continue chatting here.'}</p>}</div><button type="button" className="btn-ghost !px-3 !py-2 !text-xs" onClick={() => { void loadMessages(); }}>Refresh</button></div>
       {chatError && <p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900" role="status">{chatError}</p>}
       {!chatError && messages.length === 0 && <p className="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">No messages yet. Send a message to start the conversation.</p>}
       {messages.length > 0 && <ol className="mt-4 max-h-96 space-y-3 overflow-y-auto">{messages.map((message) => <li key={message.id} className={`rounded-xl p-4 ${message.senderId === user.id ? 'ml-6 bg-forest-50' : 'mr-6 bg-slate-50'}`}><div className="flex justify-between gap-3"><p className="text-xs font-bold text-forest-800">{message.senderId === user.id ? 'You' : message.senderName}</p><time className="text-[10px] text-slate-400">{formatDate(message.createdAt)}</time></div><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{message.body}</p></li>)}</ol>}

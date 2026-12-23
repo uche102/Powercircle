@@ -159,7 +159,7 @@ describe('PrismaStore provider registration boundaries', () => {
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     });
     const provider = {
-      name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar',
+      name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar', contactPhone: '+2348012345678',
       serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
       available: true, regulatoryNote: 'Platform review only. No regulatory licence is claimed.',
     } as ProviderInput;
@@ -171,6 +171,7 @@ describe('PrismaStore provider registration boundaries', () => {
     expect(create).toHaveBeenCalledTimes(2);
     const fallback = create.mock.calls[1][0].data.providerProfile.create;
     expect(fallback.serviceAreas.create).toEqual([{ state: 'Lagos', city: 'Ikeja' }]);
+    expect(fallback.contactPhone).toBe('+2348012345678');
     expect(fallback).not.toHaveProperty('headquartersState');
     expect(fallback).not.toHaveProperty('stellarNetwork');
     expect(fallback).not.toHaveProperty('evidence');
