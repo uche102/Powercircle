@@ -6,12 +6,19 @@ import {
 import {
   decodeAndValidateStellarPayment, memoText, normalizeStellarAmount, prepareStellarPayment,
   reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
-  assertTestnetDemoEnabled, testnetDemoDestination, TESTNET_DEMO_RECEIVER,
+  assertTestnetDemoEnabled, testnetDemoDestination, TESTNET_DEMO_RECEIVER, isStellarTestnetConfig,
 } from './stellar';
 import { DomainError } from './errors';
 import type { Payment } from '../types';
 
 describe('shared Testnet demonstration destination', () => {
+  it('accepts case-insensitive Testnet labels and surrounding whitespace but rejects Mainnet', () => {
+    expect(isStellarTestnetConfig('Testnet', 'Test SDF Network ; September 2015')).toBe(true);
+    expect(isStellarTestnetConfig(' testNET ', ' Test SDF Network ; September 2015 ')).toBe(true);
+    expect(isStellarTestnetConfig('mainnet', 'Public Global Stellar Network ; September 2015')).toBe(false);
+    expect(isStellarTestnetConfig('Testnet', 'Public Global Stellar Network ; September 2015')).toBe(false);
+  });
+
   it('uses the exact configured public wallet and rejects Mainnet mode', () => {
     expect(testnetDemoDestination()).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
     expect(TESTNET_DEMO_RECEIVER).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');

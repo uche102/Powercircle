@@ -279,8 +279,7 @@ export class PrismaStore implements Store {
     return record ? userFromRecord(record) : undefined;
   }
   async createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User> {
-    const existing = await this.db.user.findUnique({ where: { email: input.email.toLowerCase() } });
-    if (existing) throw new DomainError('An account with this email already exists.', 409);
+    const normalizedEmail = input.email.trim().toLowerCase();
     const providerInput = input.role === 'provider' ? input.provider : undefined;
     const buildUserCreateData = (includeContactPhone: boolean) => {
       let providerProfile: Record<string, unknown> | undefined;
@@ -297,38 +296,47 @@ export class PrismaStore implements Store {
         };
       }
       return {
-        name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: roleToDb[input.role],
+        name: input.name, email: normalizedEmail, passwordHash: input.passwordHash, role: roleToDb[input.role],
         consumerProfile: input.role === 'consumer' ? { create: { state: input.state!, city: input.city! } } : undefined,
         providerProfile: providerProfile ? { create: providerProfile } : undefined,
       };
     };
-    const createAccount = (includeContactPhone: boolean) => this.db.user.create({ data: buildUserCreateData(includeContactPhone) });
-    let record: any;
+    const createAccount = (includeContactPhone: boolean) => this.db.$transaction(async (tx: any) => {
+      const existing = await tx.user.findUnique({ where: { email: normalizedEmail }, select: { id: true } });
+      if (existing) throw new DomainError('An account with this email already exists.', 409);
+      const record = await tx.user.create({ data: buildUserCreateData(includeContactPhone), select: { id: true, email: true } });
+      if (providerInput) {
+        const providerProfile = await tx.providerProfile.findUnique({ where: { userId: record.id }, select: { id: true } });
+        if (!providerProfile) throw new Error('The provider profile was not created.');
+        await tx.verificationRecord.create({ data: { providerId: providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
+      }
+      // Keep the post-create read on stable auth fields. A broad profile include
+      // can select additive columns that are not deployed in every database.
+      const created = await tx.user.findUnique({ where: { id: record.id }, select: authUserWithoutPasswordSelect });
+      if (!created) throw new Error('The newly created account could not be loaded.');
+      await tx.auditLog.create({ data: { actorId: record.id, action: 'account.registered', detail: `${input.role} account ${record.email}` } });
+      return userFromRecord(created);
+    });
+    const isDuplicateEmail = (error: unknown) => Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'P2002');
     try {
-      // Do not send newer optional columns by default. Provider registration
-      // doesn't collect evidence or wallet metadata, so these fields are not
-      // needed to create the account and can break signup against lagging DBs.
-      record = await createAccount(true);
+      // The account, pending provider verification record, post-create lookup,
+      // and audit record commit together. A downstream failure must not leave
+      // an account behind while returning a 500 to the registering user.
+      return await createAccount(true);
     } catch (error) {
-      if (!providerInput?.contactPhone?.trim() || !isMissingAdditiveSchema(error)) throw error;
-      // The contact field is additive too; allow registration on databases
-      // predating its migration, while keeping the phone wherever supported.
-      record = await createAccount(false);
+      if (providerInput?.contactPhone?.trim() && isMissingAdditiveSchema(error)) {
+        try {
+          // The optional contact field is additive too; retry the full
+          // transaction without it only when the database rejects that schema.
+          return await createAccount(false);
+        } catch (retryError) {
+          if (isDuplicateEmail(retryError)) throw new DomainError('An account with this email already exists.', 409);
+          throw retryError;
+        }
+      }
+      if (isDuplicateEmail(error)) throw new DomainError('An account with this email already exists.', 409);
+      throw error;
     }
-    if (input.role === 'provider' && input.provider) {
-      const providerProfile = await this.db.providerProfile.findUnique({ where: { userId: record.id }, select: { id: true } });
-      if (!providerProfile) throw new Error('The provider profile was not created.');
-      await this.db.verificationRecord.create({ data: { providerId: providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
-    }
-    // Fetch relations after the nested write; Prisma otherwise runs those reads
-    // concurrently on one connection inside its implicit transaction.
-    // Keep this post-create lookup on the same stable field set used by auth.
-    // A broad providerProfile include can fail against databases that have not
-    // yet applied the additive provider-evidence migration, after the account
-    // row has already been committed.
-    const created = await this.db.user.findUnique({ where: { id: record.id }, select: authUserWithoutPasswordSelect });
-    await this.addAudit(userFromRecord(created), 'account.registered', `${input.role} account ${record.email}`);
-    return userFromRecord(created);
   }
   async createProviderOwner(input: { name: string; passwordHash: string }): Promise<User> {
     const ownerEmail = 'nwakoruche192@gmail.com';

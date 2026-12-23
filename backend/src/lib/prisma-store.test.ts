@@ -5,6 +5,10 @@ import type { ProviderInput } from '../types';
 
 const createdAt = new Date('2026-12-21T00:00:00.000Z');
 
+function transactionalDb<T extends Record<string, any>>(db: T) {
+  return Object.assign(db, { $transaction: vi.fn((callback: (tx: T) => unknown) => callback(db)) });
+}
+
 describe('PrismaStore authentication schema compatibility', () => {
   it('returns a consumer registration from stable columns without a broad post-create provider include', async () => {
     const findUnique = vi.fn()
@@ -13,10 +17,10 @@ describe('PrismaStore authentication schema compatibility', () => {
         id: 'consumer-1', name: 'Consumer', email: 'consumer@example.com', role: 'CONSUMER', createdAt,
         consumerProfile: { state: 'Lagos', city: 'Ikeja' }, providerProfile: null,
       });
-    const store = new PrismaStore({
+    const store = new PrismaStore(transactionalDb({
       user: { findUnique, create: vi.fn().mockResolvedValue({ id: 'consumer-1', email: 'consumer@example.com' }) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-    });
+    }));
     const created = await store.createUser({
       name: 'Consumer', email: 'consumer@example.com', passwordHash: 'scrypt:test', role: 'consumer', state: 'Lagos', city: 'Ikeja',
     });
@@ -149,12 +153,12 @@ describe('PrismaStore provider registration boundaries', () => {
         consumerProfile: null, providerProfile: { id: 'new-provider-profile' },
       });
     const providerFindUnique = vi.fn().mockResolvedValue({ id: 'new-provider-profile' });
-    const store = new PrismaStore({
+    const store = new PrismaStore(transactionalDb({
       user: { findUnique, create },
       providerProfile: { findUnique: providerFindUnique },
       verificationRecord: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-    });
+    }));
     const provider = {
       name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar', contactPhone: '+2348012345678',
       serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
@@ -182,16 +186,17 @@ describe('PrismaStore provider registration boundaries', () => {
       .mockResolvedValueOnce({ id: 'new-user', email: 'new-provider@example.com' });
     const findUnique = vi.fn()
       .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
         id: 'new-user', name: 'New provider', email: 'new-provider@example.com', role: 'PROVIDER', createdAt,
         consumerProfile: null, providerProfile: { id: 'new-provider-profile' },
       });
-    const store = new PrismaStore({
+    const store = new PrismaStore(transactionalDb({
       user: { findUnique, create },
       providerProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'new-provider-profile' }) },
       verificationRecord: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-    });
+    }));
     const provider = {
       name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar', contactPhone: '+2348012345678',
       serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
@@ -226,7 +231,7 @@ describe('PrismaStore provider registration boundaries', () => {
       verificationRecord: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
-    const store = new PrismaStore(db);
+    const store = new PrismaStore(transactionalDb(db));
 
     const created = await store.createUser({
       name: 'New provider', email: 'new-provider@example.com', passwordHash: 'hash', role: 'provider', provider: providerInput,

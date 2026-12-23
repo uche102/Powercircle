@@ -28,6 +28,11 @@ afterEach(async () => {
   delete process.env.PROVIDER_OWNER_SETUP_TOKEN;
 });
 
+function transactionalDb(db: any) {
+  db.$transaction = (callback: (tx: any) => unknown) => callback(db);
+  return db;
+}
+
 async function post<T>(base: string, path: string, body: unknown, token?: string) {
   const response = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
   return { response, data: await response.json() as T };
@@ -52,7 +57,7 @@ describe('authentication before shared-account migrations are present', () => {
       },
       auditLog: { create: async () => ({}) },
     };
-    const base = await startApi(new PrismaStore(db));
+    const base = await startApi(new PrismaStore(transactionalDb(db)));
     const password = randomBytes(24).toString('base64url');
     const registration = await post<{ user: { email: string; role: string } }>(base, '/auth/register', {
       name: 'First Consumer', email: 'fnwakor@gmail.com', password, role: 'consumer', state: 'Lagos', city: 'Ikeja',

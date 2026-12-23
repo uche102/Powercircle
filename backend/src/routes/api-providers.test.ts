@@ -73,6 +73,11 @@ function makeStore(records = [demoRecord, realRecord]) {
 
 let server: Server | undefined;
 
+function transactionalDb(db: any) {
+  db.$transaction = vi.fn((callback: (tx: any) => unknown) => callback(db));
+  return db;
+}
+
 async function startApi(store: Store): Promise<string> {
   const app = express();
   app.use(express.json());
@@ -97,7 +102,7 @@ describe('PostgreSQL authentication routes', () => {
   it('registers and signs in consumers and providers with hashed passwords; restricts demo and admin registration', async () => {
     const records: any[] = [];
     let sequence = 0;
-    const postgres = new PrismaStore({
+    const postgres = new PrismaStore(transactionalDb({
       user: {
         findUnique: vi.fn(({ where }: { where: { email?: string; id?: string } }) => Promise.resolve(
           records.find((record) => where.email ? record.email === where.email : record.id === where.id) ?? null,
@@ -121,7 +126,7 @@ describe('PostgreSQL authentication routes', () => {
       )) },
       verificationRecord: { create: vi.fn().mockResolvedValue({}) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-    });
+    }));
     const baseUrl = await startApi(postgres);
     const consumerResponse = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
