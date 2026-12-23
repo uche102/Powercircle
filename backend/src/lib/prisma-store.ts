@@ -282,38 +282,19 @@ export class PrismaStore implements Store {
     const existing = await this.db.user.findUnique({ where: { email: input.email.toLowerCase() } });
     if (existing) throw new DomainError('An account with this email already exists.', 409);
     const providerInput = input.role === 'provider' ? input.provider : undefined;
-    const buildUserCreateData = (profileShape: 'current' | 'compatible' | 'legacy') => {
+    const buildUserCreateData = (includeContactPhone: boolean) => {
       let providerProfile: Record<string, unknown> | undefined;
       if (providerInput) {
-        const baseProfile = {
+        // Signup only writes fields used by the registration form and present
+        // in the stable application schema. Headquarters, evidence, and wallet
+        // metadata are managed elsewhere and may not exist in older databases.
+        providerProfile = {
           name: providerInput.name, description: providerInput.description, category: categoryToDb[providerInput.category],
           regulatoryNote: providerInput.regulatoryNote, residential: providerInput.residential, commercial: providerInput.commercial,
           available: providerInput.available, stellarPublicKey: null,
+          ...(includeContactPhone && providerInput.contactPhone?.trim() ? { contactPhone: providerInput.contactPhone.trim() } : {}),
           serviceAreas: { create: inputServiceAreaRows(providerInput.serviceAreas) },
         };
-        if (profileShape === 'current') {
-          providerProfile = {
-            ...baseProfile,
-            ...(providerInput.contactPhone?.trim() ? { contactPhone: providerInput.contactPhone.trim() } : {}),
-            // Registration cannot authorize a receiving wallet. Use the dedicated
-            // provider/admin wallet route after the account exists.
-            stellarNetwork: 'testnet', stellarWalletVerified: false, stellarWalletCheckedAt: null,
-            headquartersState: providerInput.headquartersState || null, headquartersCity: providerInput.headquartersCity || null,
-            headquartersAddress: providerInput.headquartersAddress || null, headquartersSourceUrl: providerInput.headquartersSourceUrl || null,
-            headquartersCheckedAt: providerInput.headquartersCheckedAt ? new Date(providerInput.headquartersCheckedAt) : null,
-            evidence: { create: inputEvidenceRows(providerInput.evidence) },
-          };
-        } else {
-          // Some deployed databases have the base service-area schema but not
-          // the later headquarters, wallet metadata, or evidence additions.
-          // Retry against those stable columns so provider signup can still
-          // create a pending account instead of failing with a generic 500.
-          providerProfile = {
-            ...baseProfile,
-            ...(profileShape === 'compatible' && providerInput.contactPhone?.trim()
-              ? { contactPhone: providerInput.contactPhone.trim() } : {}),
-          };
-        }
       }
       return {
         name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: roleToDb[input.role],
@@ -321,20 +302,18 @@ export class PrismaStore implements Store {
         providerProfile: providerProfile ? { create: providerProfile } : undefined,
       };
     };
-    const createAccount = (profileShape: 'current' | 'compatible' | 'legacy') => this.db.user.create({ data: buildUserCreateData(profileShape) });
+    const createAccount = (includeContactPhone: boolean) => this.db.user.create({ data: buildUserCreateData(includeContactPhone) });
     let record: any;
     try {
-      record = await createAccount('current');
+      // Do not send newer optional columns by default. Provider registration
+      // doesn't collect evidence or wallet metadata, so these fields are not
+      // needed to create the account and can break signup against lagging DBs.
+      record = await createAccount(true);
     } catch (error) {
-      if (!providerInput || !isMissingAdditiveSchema(error)) throw error;
-      try {
-        record = await createAccount('compatible');
-      } catch (compatibilityError) {
-        if (!providerInput.contactPhone?.trim() || !isMissingAdditiveSchema(compatibilityError)) throw compatibilityError;
-        // Keep signup compatible with older databases that predate the optional
-        // contactPhone column too; the provider can add it later from settings.
-        record = await createAccount('legacy');
-      }
+      if (!providerInput?.contactPhone?.trim() || !isMissingAdditiveSchema(error)) throw error;
+      // The contact field is additive too; allow registration on databases
+      // predating its migration, while keeping the phone wherever supported.
+      record = await createAccount(false);
     }
     if (input.role === 'provider' && input.provider) {
       const providerProfile = await this.db.providerProfile.findUnique({ where: { userId: record.id }, select: { id: true } });

@@ -140,11 +140,8 @@ describe('PrismaStore request conversations', () => {
 });
 
 describe('PrismaStore provider registration boundaries', () => {
-  it('retries provider signup with stable schema fields when additive columns are missing', async () => {
-    const missingColumn = Object.assign(new Error('column ProviderProfile.headquartersState does not exist'), { code: 'P2022' });
-    const create = vi.fn()
-      .mockRejectedValueOnce(missingColumn)
-      .mockResolvedValueOnce({ id: 'new-user', email: 'new-provider@example.com' });
+  it('creates provider signups using stable schema fields and persists the entered phone', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'new-user', email: 'new-provider@example.com' });
     const findUnique = vi.fn()
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
@@ -168,14 +165,43 @@ describe('PrismaStore provider registration boundaries', () => {
       name: 'New provider', email: 'new-provider@example.com', passwordHash: 'hash', role: 'provider', provider,
     })).resolves.toMatchObject({ id: 'new-user', providerId: 'new-provider-profile' });
 
-    expect(create).toHaveBeenCalledTimes(2);
-    const fallback = create.mock.calls[1][0].data.providerProfile.create;
-    expect(fallback.serviceAreas.create).toEqual([{ state: 'Lagos', city: 'Ikeja' }]);
-    expect(fallback.contactPhone).toBe('+2348012345678');
-    expect(fallback).not.toHaveProperty('headquartersState');
-    expect(fallback).not.toHaveProperty('stellarNetwork');
-    expect(fallback).not.toHaveProperty('evidence');
+    expect(create).toHaveBeenCalledTimes(1);
+    const profile = create.mock.calls[0][0].data.providerProfile.create;
+    expect(profile.serviceAreas.create).toEqual([{ state: 'Lagos', city: 'Ikeja' }]);
+    expect(profile.contactPhone).toBe('+2348012345678');
+    expect(profile).not.toHaveProperty('headquartersState');
+    expect(profile).not.toHaveProperty('stellarNetwork');
+    expect(profile).not.toHaveProperty('evidence');
     expect(providerFindUnique).toHaveBeenCalledWith({ where: { userId: 'new-user' }, select: { id: true } });
+  });
+
+  it('falls back without the optional phone only when that column is absent', async () => {
+    const missingPhoneColumn = Object.assign(new Error('column ProviderProfile.contactPhone does not exist'), { code: 'P2022' });
+    const create = vi.fn()
+      .mockRejectedValueOnce(missingPhoneColumn)
+      .mockResolvedValueOnce({ id: 'new-user', email: 'new-provider@example.com' });
+    const findUnique = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'new-user', name: 'New provider', email: 'new-provider@example.com', role: 'PROVIDER', createdAt,
+        consumerProfile: null, providerProfile: { id: 'new-provider-profile' },
+      });
+    const store = new PrismaStore({
+      user: { findUnique, create },
+      providerProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'new-provider-profile' }) },
+      verificationRecord: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const provider = {
+      name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar', contactPhone: '+2348012345678',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+      available: true, regulatoryNote: 'Platform review only. No regulatory licence is claimed.',
+    } as ProviderInput;
+
+    await store.createUser({ name: 'New provider', email: 'new-provider@example.com', passwordHash: 'hash', role: 'provider', provider });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0][0].data.providerProfile.create.contactPhone).toBe('+2348012345678');
+    expect(create.mock.calls[1][0].data.providerProfile.create).not.toHaveProperty('contactPhone');
   });
 
   it('persists submitted availability but never accepts a registration wallet key', async () => {
@@ -209,7 +235,8 @@ describe('PrismaStore provider registration boundaries', () => {
     const nestedProfile = createUser.mock.calls[0][0].data.providerProfile.create;
     expect(nestedProfile.available).toBe(false);
     expect(nestedProfile.stellarPublicKey).toBeNull();
-    expect(nestedProfile.stellarWalletVerified).toBe(false);
+    expect(nestedProfile).not.toHaveProperty('stellarNetwork');
+    expect(nestedProfile).not.toHaveProperty('stellarWalletVerified');
     expect(created.providerId).toBe('new-provider-profile');
   });
 });
