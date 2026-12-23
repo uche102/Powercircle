@@ -409,11 +409,22 @@ export class PrismaStore implements Store {
     return user;
   }
   async listProviderListings(userId: string): Promise<Provider[]> {
-    const records = await this.db.providerProfile.findMany({
-      where: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
-      include: providerInclude, orderBy: { name: 'asc' },
-    });
-    return records.map(providerFromRecord);
+    try {
+      const records = await this.db.providerProfile.findMany({
+        where: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
+        include: providerInclude, orderBy: { name: 'asc' },
+      });
+      return records.map(providerFromRecord);
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      // A newly registered provider has a direct legacy userId relationship.
+      // Shared-account listings require the additive ProviderAccount migration,
+      // so never broaden this fallback to unlinked marketplace listings.
+      const records = await this.db.providerProfile.findMany({
+        where: { userId }, select: legacyProviderSelect, orderBy: { name: 'asc' },
+      });
+      return records.map(providerFromRecord);
+    }
   }
   async beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void> {
     await this.db.consumerWallet.upsert({
@@ -491,11 +502,21 @@ export class PrismaStore implements Store {
     }
   }
   async getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined> {
-    const record = await this.db.providerProfile.findFirst({
-      where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
-      include: providerInclude, orderBy: { id: 'asc' },
-    });
-    return record ? providerFromRecord(record) : undefined;
+    try {
+      const record = await this.db.providerProfile.findFirst({
+        where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
+        include: providerInclude, orderBy: { id: 'asc' },
+      });
+      return record ? providerFromRecord(record) : undefined;
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      // Without ProviderAccount, only permit the provider's directly owned
+      // legacy profile; shared listings cannot be resolved until migration.
+      const record = await this.db.providerProfile.findFirst({
+        where: { ...(providerId ? { id: providerId } : {}), userId }, select: legacyProviderSelect, orderBy: { id: 'asc' },
+      });
+      return record ? providerFromRecord(record) : undefined;
+    }
   }
   async updateProvider(userId: string, input: ProviderInput, providerId?: string): Promise<Provider> {
     const existing = await this.db.providerProfile.findFirst({
