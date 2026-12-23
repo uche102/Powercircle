@@ -411,16 +411,16 @@ mod tests {
         let plan = text(&env, "plan-monthly");
         client.mock_all_auths().record_purchase_request(&consumer, &provider, &reference, &plan, 1, &text(&env, "XLM"));
         assert_eq!(
-            client.try_update_request_status(&consumer, &reference, RequestStatus::Accepted),
+            client.try_update_request_status(&consumer, &reference, &RequestStatus::Accepted),
             Err(Ok(Error::Unauthorized))
         );
-        client.mock_all_auths().update_request_status(&provider, &reference, RequestStatus::Accepted);
+        client.mock_all_auths().update_request_status(&provider, &reference, &RequestStatus::Accepted);
         assert_eq!(
-            client.try_update_request_status(&consumer, &reference, RequestStatus::Active),
+            client.try_update_request_status(&consumer, &reference, &RequestStatus::Active),
             Err(Ok(Error::Unauthorized))
         );
-        client.mock_all_auths().update_request_status(&provider, &reference, RequestStatus::Active);
-        client.mock_all_auths().update_request_status(&consumer, &reference, RequestStatus::Cancelled);
+        client.mock_all_auths().update_request_status(&provider, &reference, &RequestStatus::Active);
+        client.mock_all_auths().update_request_status(&consumer, &reference, &RequestStatus::Cancelled);
         assert_eq!(client.get_request(&reference).unwrap().status, RequestStatus::Cancelled);
     }
 
@@ -433,16 +433,16 @@ mod tests {
         let tx_hash = hash(&env, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         client.mock_all_auths().record_purchase_request(&consumer, &provider, &reference, &plan, 1, &text(&env, "XLM"));
         assert_eq!(
-            client.try_record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Submitted),
+            client.try_record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Submitted),
             Err(Ok(Error::PaymentNotPayable))
         );
-        client.mock_all_auths().update_request_status(&provider, &reference, RequestStatus::Accepted);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Submitted);
+        client.mock_all_auths().update_request_status(&provider, &reference, &RequestStatus::Accepted);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Submitted);
         assert_eq!(
-            client.try_record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Verified),
+            client.try_record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Verified),
             Err(Ok(Error::Unauthorized))
         );
-        client.mock_all_auths().record_payment_reference(&admin, &reference, &tx_hash, PaymentStatus::Verified);
+        client.mock_all_auths().record_payment_reference(&admin, &reference, &tx_hash, &PaymentStatus::Verified);
         assert_eq!(client.get_payment(&reference).unwrap().status, PaymentStatus::Verified);
     }
 
@@ -457,15 +457,15 @@ mod tests {
         let second_hash = hash(&env, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
         for reference in [&first, &second] {
             client.mock_all_auths().record_purchase_request(&consumer, &provider, reference, &plan, 1, &text(&env, "XLM"));
-            client.mock_all_auths().update_request_status(&provider, reference, RequestStatus::Accepted);
+            client.mock_all_auths().update_request_status(&provider, reference, &RequestStatus::Accepted);
         }
-        client.mock_all_auths().record_payment_reference(&consumer, &first, &first_hash, PaymentStatus::Submitted);
+        client.mock_all_auths().record_payment_reference(&consumer, &first, &first_hash, &PaymentStatus::Submitted);
         assert_eq!(
-            client.try_record_payment_reference(&consumer, &first, &second_hash, PaymentStatus::Submitted),
+            client.try_record_payment_reference(&consumer, &first, &second_hash, &PaymentStatus::Submitted),
             Err(Ok(Error::TransactionReplay))
         );
         assert_eq!(
-            client.try_record_payment_reference(&consumer, &second, &first_hash, PaymentStatus::Submitted),
+            client.try_record_payment_reference(&consumer, &second, &first_hash, &PaymentStatus::Submitted),
             Err(Ok(Error::TransactionReplay))
         );
         assert_eq!(client.get_payment(&first).unwrap().tx_hash, first_hash);
@@ -479,15 +479,15 @@ mod tests {
         let plan = text(&env, "plan-prepaid");
         let tx_hash = hash(&env, "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
         client.mock_all_auths().record_purchase_request(&consumer, &provider, &reference, &plan, 1, &text(&env, "XLM"));
-        client.mock_all_auths().update_request_status(&provider, &reference, RequestStatus::Accepted);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &text(&env, ""), PaymentStatus::Pending);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Submitted);
+        client.mock_all_auths().update_request_status(&provider, &reference, &RequestStatus::Accepted);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &text(&env, ""), &PaymentStatus::Pending);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Submitted);
         // Repeating the same reference/status is a no-op, not a new payment.
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Submitted);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::VerificationPending);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Failed);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Submitted);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::VerificationPending);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Failed);
         assert_eq!(
-            client.try_record_payment_reference(&_admin, &reference, &tx_hash, PaymentStatus::Verified),
+            client.try_record_payment_reference(&_admin, &reference, &tx_hash, &PaymentStatus::Verified),
             Err(Ok(Error::InvalidTransition))
         );
     }
@@ -500,10 +500,10 @@ mod tests {
         let plan = text(&env, "plan-prepaid");
         let tx_hash = hash(&env, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
         client.mock_all_auths().record_purchase_request(&consumer, &provider, &reference, &plan, 1, &text(&env, "XLM"));
-        client.mock_all_auths().update_request_status(&provider, &reference, RequestStatus::Accepted);
-        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, PaymentStatus::Submitted);
+        client.mock_all_auths().update_request_status(&provider, &reference, &RequestStatus::Accepted);
+        client.mock_all_auths().record_payment_reference(&consumer, &reference, &tx_hash, &PaymentStatus::Submitted);
         assert_eq!(
-            client.try_update_request_status(&consumer, &reference, RequestStatus::Cancelled),
+            client.try_update_request_status(&consumer, &reference, &RequestStatus::Cancelled),
             Err(Ok(Error::RequestHasOpenPayment))
         );
     }
