@@ -1,5 +1,11 @@
 # Production deployment runbook
 
+## Shared-account implementation follow-up (2026-12-22)
+
+This branch adds consumer wallet ownership proofs and database associations, a one-time shared provider-owner setup flow, multi-listing provider management, and a fresh-schema seed migration for the six reviewed companies. These changes are **not deployed or applied to production**. The verified-state notes below record earlier reviews and must not be read as approval to migrate or reset the current Supabase database.
+
+The four-migration sequence is validated in an empty disposable PostgreSQL engine (PGlite): six profiles, seven services, 39 service areas, 39 evidence rows, one shared `ProviderAccount` linked to all six, and no users/plans/payments/demo rows in the final state. The final migration removes only the exact synthetic Testnet fixture created by the preceding historical migration. Two test consumer wallets remained isolated by owner. Prisma schema validation passed via the Prisma schema WASM validator; backend/frontend typechecks passed; all 107 backend tests and 43 frontend tests passed; the backend TypeScript build and frontend production build passed. `npm run build:production` could not finish because Prisma CLI schema-engine download failed with a TLS disconnect, so native Prisma client generation/deploy were not verified. Production reset/migration, Render deployment and Vercel changes remain prohibited until the user confirms a coordinated window.
+
 ## Verified state
 
 ### Provider-evidence/Testnet-wallet follow-up (2026-12-21)
@@ -186,91 +192,13 @@ new preview origin to `CORS_ORIGIN` explicitly rather than guessing a URL.
 
 ## Safe Supabase migration procedure
 
-**Current project:** the two approved baseline/quote history rows have been
-applied and read back. The additive migration
-`20261221000001_provider_evidence_testnet` is not present in Supabase history
-and has not been applied to application tables. Do **not** rerun `migrate
-resolve` for the first two migrations, and do not mark the additive migration
-applied. After review/approval and backup, `migrate deploy` should apply the
-third migration normally; the actual production Prisma CLI status/deploy check
-still requires direct database access.
+**No production changes are authorized in this PR.** Do not reset the production database, apply any production migration, deploy Render, or modify Vercel configuration. Preserve the existing Supabase project reference, credentials and connection configuration; preserve Supabase-managed `auth` and `storage`.
 
-### Procedure for a future or unbaselined database
+The shared-wallet branch is a fresh-application-schema bootstrap, not an in-place migration over current provider rows: it writes seed attributes, service areas and evidence for six fixed listing IDs and may update or conflict with existing records. It requires the separately coordinated public-application-object reset/rebuild window. The branch does not drop the `public` schema or touch `auth`/`storage`, but nothing is to be run in production until explicit rollout approval.
 
-1. Confirm the target database, take a backup, pause application deploys, and
-   ensure no failed/rolled-back Prisma migration rows are being hidden. Use the
-   direct URL in `DIRECT_URL`; never paste its value into documentation or shell
-   history.
-2. Run `docs/prisma-schema-parity.sql` against the target and against a fresh
-   local database built from the migration level being reviewed. The current
-   Supabase schema is intentionally still at the baseline/quote level, while
-   the checked-in Prisma schema includes the unapplied third migration; a
-   current-schema fingerprint mismatch is expected until the additive migration
-   is reviewed and applied. Stop on any unexplained difference. Also inspect
-   `public._prisma_migrations` if it exists; do not update or delete existing
-   rows to make a mismatch disappear.
-3. In an environment with Prisma engine access, from `backend`, with `DIRECT_URL`
-   supplied through the secret environment, inspect status:
+Disposable validation on 2026-12-22 used a new embedded PostgreSQL (PGlite) instance with no application tables. The complete checked-in SQL migration sequence completed and returned: six providers, seven services, 39 service-area rows, 39 evidence rows, one shared `ProviderAccount`, six profile associations to that account, zero users, zero plans, zero payments, and no provider marked available or verified. A follow-up disposable insert confirmed two consumer rows can each own a distinct `ConsumerWallet`. The final database contains no demo users/providers/plans/transactions; the fourth migration removes only the exact legacy demo fixture inserted by migration three. Prisma schema validation passed using the Prisma schema WASM validator. The native Prisma CLI/schema-engine download was unavailable from this sandbox due to a TLS failure, so `prisma migrate deploy` and generated-client introspection were not run.
 
-   ```bash
-   npx prisma migrate status
-   ```
-
-4. Only for a database whose baseline and quote schema were already applied
-   manually but whose Prisma history is absent, and only after independent
-   schema/checksum review, record those two historical migrations without
-   executing their SQL:
-
-   ```bash
-   npx prisma migrate resolve --applied 20261220000000_init
-   npx prisma migrate resolve --applied 20261221000000_add_ngn_quotes
-   npx prisma migrate status
-   ```
-
-   Do not rerun this on the current Supabase project: both history rows already
-   exist. Do not resolve/mark `20261221000001_provider_evidence_testnet` as
-   applied; it has not been run on Supabase.
-
-5. After the additive migration is reviewed, the target schema verified, a
-   backup taken, and deployment explicitly approved, run
-   `npx prisma migrate deploy`. On Supabase this should apply the third
-   migration. Stop on any attempt to reapply either historical migration,
-   drift/checksum mismatch, or reset request. Never use `migrate reset`,
-   `db push --force-reset`, table drops, or manual checksum edits to bypass the
-   check.
-
-The procedure and the SQL-equivalent history transaction were verified on
-disposable PostgreSQL databases with Prisma 7.10.1's schema engine: the exact
-checksums were retained, the subsequent deploy applied zero migrations, and
-diagnosis reported no edited or failed migrations. The sandbox's native Prisma
-CLI engine download was blocked, so the actual production CLI commands remain a
-manual step in an environment with engine access.
-
-## Deployed verification and remaining blockers
-
-After the approved migration and Render deployment, verify `/` and
-`/api/health`, then exercise registration/login, provider/plan/request/payment
-CRUD, NGN quote create/retrieve, XLM preparation, and payment history across a
-Render restart. Use disposable records and clean them up. A configured but
-unreachable `DATABASE_URL` must prevent startup rather than silently select the
-demo store.
-
-Still unverified or blocked:
-
-- No Render connector/dashboard access was available to inspect actual service
-  settings, environment values, build logs, or restart the deployed service.
-- Requests to `https://powercircle-api.onrender.com/` and `/api/health` failed
-  from this environment; deployed database connectivity and CRUD therefore
-  remain unverified.
-- Supabase Prisma history rows were created and checksum-verified by readback,
-  but the actual Prisma CLI `migrate status` and zero-migration `migrate deploy`
-  check still need a direct connection and were not executed here.
-- No real Stellar transaction, wallet funding, live Horizon verification, or
-  Soroban contract deployment was performed. Contract compilation/live Testnet
-  evidence remains a hackathon blocker as described in
-  `docs/HACKATHON_TESTNET_REPORT.md`.
-- The demonstration `NGN_PER_XLM` rate must be replaced with a reliable pricing
-  integration before claiming real naira conversion or settlement.
+After a rollout window is approved, re-confirm the exact object list and migration history before doing anything. Only the approved PowerCircle-owned application objects in `public` may be replaced; do not drop schema `public`, and leave Supabase `auth` and `storage` untouched. Stop if the baseline, migration history or provider/service/evidence source counts do not match the reviewed plan. Never use `migrate reset`, `db push --force-reset`, or manual history edits as a shortcut.
 
 ## Production authentication incident follow-up
 

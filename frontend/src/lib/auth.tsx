@@ -7,6 +7,7 @@ interface AuthValue {
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (input: Record<string, unknown>) => Promise<User>;
+  setupProviderOwner: (input: { name: string; password: string; setupToken: string }) => Promise<User>;
   demoLogin: (role: Role) => Promise<User>;
   logout: () => void;
   setUser: (user: User) => void;
@@ -35,6 +36,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     register: async (input) => {
       const result = await api<{ user: User; token: string }>('/auth/register', json(input));
+      save(result.user, result.token); return result.user;
+    },
+    setupProviderOwner: async (input) => {
+      const result = await api<{ user: User; token: string }>('/auth/provider-owner/setup', json(input));
       save(result.user, result.token); return result.user;
     },
     demoLogin: async (role) => {

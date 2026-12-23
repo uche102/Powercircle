@@ -56,6 +56,9 @@ export const registerSchema = z.object({
   if (value.role === 'provider' && !value.provider) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provider profile details are required.' });
 });
 export const loginSchema = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) });
+export const providerOwnerSetupSchema = z.object({ name: z.string().min(2).max(120), password: z.string().min(12).max(200), setupToken: z.string().min(32).max(512) }).strict();
+export const consumerWalletChallengeSchema = z.object({ publicKey: stellarAddress, network: z.literal('testnet'), adapter: z.string().min(1).max(40) }).strict();
+export const consumerWalletProofSchema = z.object({ publicKey: stellarAddress, signedXdr: z.string().min(1).max(20000) }).strict();
 export const requestSchema = z.object({ providerId: z.string().min(1), planId: z.string().min(1), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5).max(300), note: z.string().max(1000).optional() });
 export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'Rejected', 'Active', 'Completed', 'Cancelled']) });
 export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });

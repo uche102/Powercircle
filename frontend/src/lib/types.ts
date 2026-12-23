@@ -31,7 +31,7 @@ export interface SorobanInvocationView {
   createdAt: string;
 }
 
-export interface User { id: string; name: string; email: string; role: Role; state?: string; city?: string; providerId?: string; createdAt: string; }
+export interface User { id: string; name: string; email: string; role: Role; state?: string; city?: string; providerId?: string; providerIds?: string[]; createdAt: string; }
 export interface ServiceArea { state: string; cities: string[]; }
 export interface ProviderProjectEvidence {
   id: string;
@@ -61,6 +61,7 @@ export interface Provider {
   paymentEligible?: boolean; paymentEligibilityReason?: string;
   rating: number; reviewCount: number; demo: boolean;
   testnetDemo?: boolean;
+  sharedAccount?: boolean;
 }
 export interface ConnectionRequest {
   id: string; consumerId: string; consumerName: string; providerId: string; providerName: string;
