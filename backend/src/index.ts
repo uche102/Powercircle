@@ -23,8 +23,10 @@ async function main() {
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(express.json({ limit: '1mb' }));
-  const corsOrigins = (process.env.CORS_ORIGIN || 'https://powercircle.vercel.app')
-    .split(',').map((origin) => origin.trim()).filter(Boolean);
+  const corsOrigins = [...new Set([
+    'https://powercircle.vercel.app',
+    ...(process.env.CORS_ORIGIN || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  ])];
   // Keep the deployed web app working when CORS_ORIGIN was not configured;
   // OPTIONS must be answered before the authenticated API router is reached.
   app.use(cors({ origin: corsOrigins, credentials: true }));
