@@ -174,6 +174,60 @@ describe('provider dashboard legacy-schema API integration', () => {
     expect(providerProfile.update.mock.calls[1][0].data).toEqual({ stellarPublicKey: key });
   });
 
+  it('updates a provider profile when production still has the original schema', async () => {
+    const sharedAccountDrift = Object.assign(new Error('table ProviderAccount does not exist'), { code: 'P2021' });
+    const additiveColumnDrift = Object.assign(new Error('column ProviderProfile.headquartersState does not exist'), { code: 'P2022' });
+    const profile = {
+      id: 'provider-new', userId: 'provider-user', name: 'Old Name', description: 'Original provider profile.', category: 'SOLAR',
+      verification: 'PENDING_VERIFICATION', regulatoryNote: 'Awaiting platform review.', residential: true, commercial: false,
+      available: false, stellarPublicKey: null, createdAt, updatedAt: createdAt, serviceAreas: [], services: [], reviews: [],
+    };
+    const updatedProfile = {
+      ...profile, name: 'Updated Provider', description: 'Updated provider profile description.', contactPhone: '+2348012345678',
+      residential: true, commercial: true, available: false,
+      serviceAreas: [{ id: 'area-new', providerId: profile.id, state: 'Kaduna', city: 'Kaduna' }],
+    };
+    const providerProfile = {
+      findFirst: vi.fn().mockRejectedValueOnce(sharedAccountDrift).mockResolvedValue(profile),
+      update: vi.fn().mockResolvedValue(updatedProfile),
+      findUnique: vi.fn().mockRejectedValueOnce(additiveColumnDrift).mockResolvedValue(updatedProfile),
+    };
+    const providerServiceArea = {
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const store = new PrismaStore({
+      providerProfile, providerServiceArea,
+      $transaction: vi.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
+    });
+    const providerUser = {
+      id: 'provider-user', name: 'Provider Owner', email: 'provider@example.test', role: 'provider' as const,
+      providerId: profile.id, providerIds: [profile.id], createdAt: createdAt.toISOString(),
+    };
+    vi.spyOn(store, 'findUserById').mockResolvedValue(providerUser);
+    const base = await startApi(store);
+    const response = await fetch(`${base}/provider/me`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${signSession(providerUser)}`, 'content-type': 'application/json', 'x-provider-listing': profile.id },
+      body: JSON.stringify({
+        name: 'Updated Provider', description: 'Updated provider profile description.', category: 'Solar',
+        contactPhone: '+2348012345678', regulatoryNote: 'Awaiting platform review.',
+        residential: true, commercial: true, available: false,
+        serviceAreas: [{ state: 'Kaduna', cities: ['Kaduna'] }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).provider).toMatchObject({
+      id: profile.id, name: 'Updated Provider', contactPhone: '+2348012345678',
+      serviceAreas: [{ state: 'Kaduna', cities: ['Kaduna'] }],
+    });
+    expect(providerProfile.findFirst.mock.calls[1][0]).toMatchObject({ where: { id: profile.id, userId: providerUser.id } });
+    expect(providerProfile.update).toHaveBeenCalledOnce();
+    expect(providerProfile.update.mock.calls[0][0].data).toMatchObject({
+      name: 'Updated Provider', contactPhone: '+2348012345678',
+    });
+  });
+
   it('acknowledges a committed legacy wallet save even when audit logging and the rich profile reload fail', async () => {
     const key = Keypair.random().publicKey();
     const profile = {
