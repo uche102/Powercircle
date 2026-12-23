@@ -64,6 +64,51 @@ describe('PrismaStore shared provider-account queries', () => {
     await store.listPayments(owner);
     expect(findMany.mock.calls[2][0].where).toEqual({ provider: { providerAccount: { ownerUserId: owner.id } } });
   });
+
+  it('keeps consumer dashboard reads on the original provider schema', async () => {
+    const requestFindMany = vi.fn().mockResolvedValue([]);
+    const subscriptionFindMany = vi.fn().mockResolvedValue([]);
+    const paymentFindMany = vi.fn().mockResolvedValue([]);
+    const store = new PrismaStore({
+      connectionRequest: { findMany: requestFindMany }, subscription: { findMany: subscriptionFindMany }, payment: { findMany: paymentFindMany },
+    });
+    const consumer = { id: 'consumer-1', name: 'Consumer', email: 'consumer@example.test', role: 'consumer' as const, createdAt: createdAt.toISOString() };
+
+    await store.listRequests(consumer);
+    const requestProvider = requestFindMany.mock.calls[0][0].include.provider;
+    expect(requestProvider.select).toMatchObject({ id: true, name: true, available: true, verification: true, stellarPublicKey: true });
+    expect(requestProvider.select.providerAccountId).toBeUndefined();
+    expect(requestProvider.select.testnetDemo).toBeUndefined();
+
+    await store.listSubscriptions(consumer);
+    expect(subscriptionFindMany.mock.calls[0][0].include.provider).toBeUndefined();
+
+    await store.listPayments(consumer);
+    const paymentProvider = paymentFindMany.mock.calls[0][0].include.provider;
+    expect(paymentProvider.select.serviceAreas).toBe(true);
+    expect(paymentProvider.select.providerAccountId).toBeUndefined();
+    expect(paymentProvider.select.testnetDemo).toBeUndefined();
+  });
+
+  it('falls back to baseline provider fields when additive evidence/account schema is missing', async () => {
+    const schemaDrift = Object.assign(new Error('relation "ProviderProjectEvidence" does not exist'), { code: 'P2021' });
+    const findMany = vi.fn()
+      .mockRejectedValueOnce(schemaDrift)
+      .mockResolvedValueOnce([{
+        id: 'provider-1', userId: 'provider-user', name: 'Provider', description: 'A listed provider.', category: 'SOLAR',
+        verification: 'PENDING_VERIFICATION', regulatoryNote: 'Pending review.', residential: true, commercial: false,
+        available: false, stellarPublicKey: null, createdAt, updatedAt: createdAt, serviceAreas: [], services: [], reviews: [],
+      }]);
+    const store = new PrismaStore({ providerProfile: { findMany } });
+
+    const providers = await store.listProviders();
+
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(findMany.mock.calls[0][0].include.providerAccount).toBeDefined();
+    expect(findMany.mock.calls[1][0].select.evidence).toBeUndefined();
+    expect(findMany.mock.calls[1][0].select.providerAccount).toBeUndefined();
+    expect(providers).toMatchObject([{ id: 'provider-1', name: 'Provider', evidence: [], serviceAreas: [] }]);
+  });
 });
 
 describe('PrismaStore provider registration boundaries', () => {

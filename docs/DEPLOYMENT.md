@@ -225,11 +225,17 @@ Read-only checks after PR #10 merged established:
   emails were returned. The email in the browser report was not supplied, so the
   one consumer row cannot be conclusively matched to the reported account; a
   matching password also cannot be confirmed without the password itself.
-- Authentication lookups now select only stable identity/profile fields and no
-  longer select every newer provider column. Session middleware distinguishes
-  invalid JWTs (401) from database failures (sanitized 500). This lets sign-in
-  and `/auth/me` avoid the unapplied provider migration; provider/evidence
-  resources still require the migration to be approved and applied before those
-  routes are compatible with the merged Prisma schema.
+- Authentication lookups select only stable identity/profile fields. Consumer
+  dashboard request/payment reads now select only provider columns present in
+  the baseline schema, and public provider search/details retry with a baseline
+  selection when Prisma reports a missing additive table/column. This allows
+  those consumer read paths to work before the unapplied evidence/shared-wallet
+  migrations; evidence filters return no evidence until that migration is
+  applied. Provider-owner, wallet, and evidence-write flows still require the
+  separately approved migrations.
+- The root failure mode for dashboard/search is a Prisma/database schema-version
+  mismatch: the production schema lacks additive provider columns/relations that
+  newer full-model includes request. No production migration is being applied as
+  part of this compatibility patch.
 
 No migration, production data change, password reset, or deploy was performed.
