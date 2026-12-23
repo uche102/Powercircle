@@ -11,6 +11,7 @@ import RegisterPage from './pages/RegisterPage';
 import ProviderOwnerSetupPage from './pages/ProviderOwnerSetupPage';
 import ConsumerDashboardPage from './pages/ConsumerDashboardPage';
 import RequestsPage from './pages/RequestsPage';
+import RequestDetailsPage from './pages/RequestDetailsPage';
 import SubscriptionsPage from './pages/SubscriptionsPage';
 import PaymentsPage from './pages/PaymentsPage';
 import SettingsPage from './pages/SettingsPage';
@@ -43,6 +44,7 @@ export default function App() {
     <Route path="/provider-owner/setup" element={<ProviderOwnerSetupPage />} />
     <Route path="/dashboard" element={<ConsumerDashboardPage />} />
     <Route path="/requests" element={<RequestsPage />} />
+    <Route path="/requests/:id" element={<RequestDetailsPage />} />
     <Route path="/subscriptions" element={<SubscriptionsPage role="consumer" />} />
     <Route path="/payments" element={<PaymentsPage role="consumer" />} />
     <Route path="/settings" element={<SettingsPage />} />

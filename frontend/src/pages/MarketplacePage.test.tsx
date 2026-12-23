@@ -13,7 +13,14 @@ vi.mock('../lib/api', async (importOriginal) => {
 });
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('../components/Layout', () => ({ Layout: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock('../components/LocationPicker', () => ({ LocationPicker: () => null }));
+vi.mock('../components/LocationPicker', () => ({
+  LocationPicker: ({ state, onChange }: { state: string; onChange: (state: string, city: string) => void }) => <div>
+    <label htmlFor="location-state">Search location · State</label>
+    <select id="location-state" value={state} onChange={(event) => onChange(event.target.value, '')}>
+      <option value="">Select a state</option><option value="Lagos">Lagos</option><option value="Enugu">Enugu</option>
+    </select>
+  </div>,
+}));
 
 import MarketplacePage from './MarketplacePage';
 
@@ -42,30 +49,53 @@ afterEach(async () => {
   container.remove();
 });
 
-describe('MarketplacePage demo propagation', () => {
-  it('renders the Demo Provider label from the API response', async () => {
+async function renderMarketplace() {
+  await act(async () => { root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>); });
+}
+async function chooseStateAndSearch(state = 'Lagos', subscriptionType = '') {
+  const stateSelect = container.querySelector<HTMLSelectElement>('#location-state')!;
+  await act(async () => {
+    stateSelect.value = state;
+    stateSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  if (subscriptionType) {
+    const subscription = container.querySelector<HTMLSelectElement>('#billing')!;
     await act(async () => {
-      root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>);
+      subscription.value = subscriptionType;
+      subscription.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    expect(mocks.api).toHaveBeenCalledWith(expect.stringContaining('/providers?'));
+  }
+  const button = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === 'Search');
+  await act(async () => { button!.click(); await Promise.resolve(); });
+}
+
+describe('MarketplacePage state search', () => {
+  it('waits for Search, queries provider coverage in the selected state, and labels demo results', async () => {
+    await renderMarketplace();
+    expect(mocks.api).not.toHaveBeenCalledWith(expect.stringContaining('/providers?'));
+    await chooseStateAndSearch();
+    expect(mocks.api).toHaveBeenCalledWith('/providers?state=Lagos');
     expect(container.textContent).toContain('Demo Provider');
     expect(container.textContent).toContain('Fictional demo listing');
     expect(container.textContent).toContain('not regulatory licensing or independent verification');
   });
 
-  it('provides state, LGA, community, and project-status discovery controls', async () => {
-    await act(async () => { root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>); });
-    expect(container.querySelector('#evidence-state')).not.toBeNull();
-    expect(container.querySelector('#evidence-lga')).not.toBeNull();
-    expect(container.querySelector('#evidence-community')).not.toBeNull();
-    expect(container.querySelector('#project-status')).not.toBeNull();
-    expect(container.textContent).toContain('Evidence ≠ availability ≠ verification ≠ payment eligibility');
+  it('offers only state and subscription-type filters, and submits both in the actual search', async () => {
+    await renderMarketplace();
+    expect(container.querySelector('#location-state')).not.toBeNull();
+    expect(container.querySelector('#location-city')).toBeNull();
+    expect(container.querySelector('#billing')).not.toBeNull();
+    expect(container.querySelector('#evidence-state')).toBeNull();
+    expect(container.querySelector('#evidence-lga')).toBeNull();
+    expect(container.querySelector('#evidence-community')).toBeNull();
+    expect(container.querySelector('#project-status')).toBeNull();
+    await chooseStateAndSearch('Enugu', 'Prepaid');
+    expect(mocks.api).toHaveBeenCalledWith('/providers?state=Enugu&billing=Prepaid');
   });
 
   it('carries the Demo Provider label into the comparison table', async () => {
-    await act(async () => {
-      root.render(<MemoryRouter><MarketplacePage /></MemoryRouter>);
-    });
+    await renderMarketplace();
+    await chooseStateAndSearch();
     const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(checkbox).not.toBeNull();
     await act(async () => { checkbox!.click(); });

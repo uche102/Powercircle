@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { LocationPicker } from '../components/LocationPicker';
@@ -7,108 +7,64 @@ import { DemoNotice, DemoProviderBadge, EmptyState, ErrorState, Loading, Modal, 
 import { useAuth } from '../lib/auth';
 import { api, formatNGN } from '../lib/api';
 import { locationLabel, providerLocations } from '../lib/providerCoverage';
-import type { ProjectStatus, Provider } from '../lib/types';
-
-const categories = ['Solar', 'Mini-grid', 'Independent Power Producer', 'Commercial & Industrial', 'Battery-backed'];
-const projectStatuses: ProjectStatus[] = ['operational', 'completed', 'ongoing', 'under construction', 'planned', 'regulatory-recorded'];
-const statusLabel = (status: ProjectStatus) => status === 'ongoing' ? 'Ongoing' : status === 'under construction' ? 'Under construction' : status === 'regulatory-recorded' ? 'Regulatory-recorded' : status.charAt(0).toUpperCase() + status.slice(1);
+import type { Provider } from '../lib/types';
 
 export default function MarketplacePage() {
   const { user } = useAuth();
   const [state, setState] = useState(user?.state || '');
-  const [city, setCity] = useState(user?.city || '');
-  const [evidenceState, setEvidenceState] = useState('');
-  const [lga, setLga] = useState('');
-  const [community, setCommunity] = useState('');
-  const [projectStatus, setProjectStatus] = useState('');
-  const [category, setCategory] = useState('');
-  const [availability, setAvailability] = useState('');
-  const [customer, setCustomer] = useState('');
   const [billing, setBilling] = useState('');
   const [providers, setProviders] = useState<Provider[]>([]);
-  const [allProviders, setAllProviders] = useState<Provider[]>([]);
   const [demo, setDemo] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
+  const [searchedState, setSearchedState] = useState('');
+  const [searchedBilling, setSearchedBilling] = useState('');
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
 
-  const load = useCallback(async () => {
+  const runSearch = async () => {
+    if (!state) return;
     setLoading(true); setError(''); setDemo(false);
-    const query = new URLSearchParams();
-    if (state) query.set('state', state);
-    if (city) query.set('city', city);
-    if (evidenceState) query.set('evidenceState', evidenceState);
-    if (lga) query.set('lga', lga);
-    if (community) query.set('community', community);
-    if (projectStatus) query.set('projectStatus', projectStatus);
-    if (category) query.set('category', category);
-    if (availability) query.set('availability', availability);
-    if (customer) query.set('customer', customer);
+    const query = new URLSearchParams({ state });
     if (billing) query.set('billing', billing);
-    // `state` is the request-location filter. Evidence state has its own query
-    // key so the two concepts remain independently selectable.
     try {
       const result = await api<{ providers: Provider[]; demo?: boolean }>(`/providers?${query}`);
       setProviders(result.providers);
       setDemo(result.demo === true || result.providers.some((provider) => provider.demo));
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load providers.'); }
-    finally { setLoading(false); }
-  }, [state, city, evidenceState, lga, community, projectStatus, category, availability, customer, billing]);
-
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    api<{ providers: Provider[] }>('/providers').then((result) => setAllProviders(result.providers)).catch(() => setAllProviders([]));
-  }, []);
-
-  const evidenceOptions = useMemo(() => {
-    const locations = allProviders.flatMap(providerLocations);
-    const unique = (values: Array<string | undefined>) => [...new Set(values.filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b));
-    return {
-      states: unique(locations.map((location) => location.state)),
-      lgas: unique(locations.map((location) => location.lga)),
-      communities: unique(locations.map((location) => location.community)),
-    };
-  }, [allProviders]);
+      setSearchedState(state); setSearchedBilling(billing); setHasSearched(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to search provider listings.');
+    } finally { setLoading(false); }
+  };
+  const search = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void runSearch(); };
 
   const compared = useMemo(() => providers.filter((provider) => compareIds.includes(provider.id)), [providers, compareIds]);
   const toggleCompare = (id: string) => setCompareIds((current) => current.includes(id) ? current.filter((item) => item !== id) : current.length < 3 ? [...current, id] : current);
-  const clearFilters = () => {
-    setState(''); setCity(''); setEvidenceState(''); setLga(''); setCommunity(''); setProjectStatus('');
-    setCategory(''); setAvailability(''); setCustomer(''); setBilling('');
+  const clearSearch = () => {
+    setState(''); setBilling(''); setProviders([]); setError(''); setDemo(false); setHasSearched(false); setSearchedState(''); setSearchedBilling('');
   };
-  const hasEvidenceFilter = Boolean(evidenceState || lga || community || projectStatus);
+  const searchChanged = hasSearched && (state !== searchedState || billing !== searchedBilling);
 
   return <Layout><div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-    <PageHeader eyebrow="Electricity marketplace" title="Find power that serves your location." description="Compare provider listings by service, price, documented project evidence and current availability. Evidence is not a guarantee of connection or delivery." actions={compareIds.length > 0 ? <button className="btn-primary" onClick={() => setCompareOpen(true)}>Compare {compareIds.length} provider{compareIds.length > 1 ? 's' : ''}</button> : undefined} />
+    <PageHeader eyebrow="Electricity marketplace" title="Find power companies in your state." description="Choose a state and, if useful, a subscription type. You do not need to provide a city, street address, or exact consumer location to search." actions={compareIds.length > 0 ? <button className="btn-primary" onClick={() => setCompareOpen(true)}>Compare {compareIds.length} provider{compareIds.length > 1 ? 's' : ''}</button> : undefined} />
     {demo && <DemoNotice>Demonstration providers and reviews are labeled individually. Demo verification is not regulatory licensing or independent verification; no electricity delivery is claimed.</DemoNotice>}
     <section className="card mb-6 p-5 sm:p-6">
-      <div className="grid gap-5 lg:grid-cols-[1.2fr_2fr] lg:items-end">
-        <LocationPicker state={state} city={city} onChange={(nextState, nextCity) => { setState(nextState); setCity(nextCity); }} />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div><label className="label" htmlFor="category">Service category</label><select id="category" className="input" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item}>{item}</option>)}</select></div>
-          <div><label className="label" htmlFor="availability">Current availability</label><select id="availability" className="input" value={availability} onChange={(event) => setAvailability(event.target.value)}><option value="">Any availability</option><option value="available">Available</option><option value="unavailable">Unavailable</option></select></div>
-          <div><label className="label" htmlFor="customer">Customer type</label><select id="customer" className="input" value={customer} onChange={(event) => setCustomer(event.target.value)}><option value="">Residential + commercial</option><option value="residential">Residential</option><option value="commercial">Commercial</option></select></div>
-          <div><label className="label" htmlFor="billing">Subscription type</label><select id="billing" className="input" value={billing} onChange={(event) => setBilling(event.target.value)}><option value="">All pricing models</option><option>Monthly</option><option>Prepaid</option><option>One-time</option></select></div>
+      <form onSubmit={search}>
+        <div className="grid gap-5 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          <LocationPicker state={state} city="" stateOnly label="Search location" idPrefix="marketplace-location" onChange={(nextState) => setState(nextState)} />
+          <div><label className="label" htmlFor="billing">Subscription type</label><select id="billing" className="input" value={billing} onChange={(event) => setBilling(event.target.value)}><option value="">Any subscription type</option><option value="Monthly">Monthly</option><option value="Prepaid">Prepaid</option><option value="One-time">One-time</option></select></div>
+          <button type="submit" className="btn-primary sm:min-w-32" disabled={loading || !state}>{loading ? 'Searching…' : 'Search'}</button>
         </div>
-      </div>
-      <div className="mt-5 border-t border-slate-100 pt-4">
-        <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Documented project evidence filters</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div><label className="label" htmlFor="evidence-state">Evidence state</label><select id="evidence-state" className="input" value={evidenceState} onChange={(event) => setEvidenceState(event.target.value)}><option value="">Any evidence state</option>{evidenceOptions.states.map((item) => <option key={item}>{item}</option>)}</select></div>
-          <div><label className="label" htmlFor="evidence-lga">LGA</label><input id="evidence-lga" className="input" list="evidence-lga-options" value={lga} onChange={(event) => setLga(event.target.value)} placeholder="e.g. Lafia" /><datalist id="evidence-lga-options">{evidenceOptions.lgas.map((item) => <option key={item} value={item} />)}</datalist></div>
-          <div><label className="label" htmlFor="evidence-community">Community</label><input id="evidence-community" className="input" list="evidence-community-options" value={community} onChange={(event) => setCommunity(event.target.value)} placeholder="e.g. Shimankar" /><datalist id="evidence-community-options">{evidenceOptions.communities.map((item) => <option key={item} value={item} />)}</datalist></div>
-          <div><label className="label" htmlFor="project-status">Project status</label><select id="project-status" className="input" value={projectStatus} onChange={(event) => setProjectStatus(event.target.value)}><option value="">Any project status</option>{projectStatuses.map((item) => <option key={item} value={item}>{statusLabel(item)}</option>)}</select></div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+          <p className="text-xs leading-5 text-slate-500">Search checks the provider listings’ declared coverage in the selected state. No city or service address is needed.</p>
+          {(state || billing || hasSearched) && <button type="button" className="text-xs font-bold text-forest-700 hover:text-electric-600" onClick={clearSearch}>Clear search</button>}
         </div>
-      </div>
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-        <p className="text-xs text-slate-500">{state ? <>Request location: <strong className="text-forest-700">{city || state}, {state}</strong></> : 'Select a request location to narrow current service matching.'}{hasEvidenceFilter ? ' Evidence filters are shown separately and do not make a project operational.' : ''}</p>
-        <button className="text-xs font-bold text-forest-700 hover:text-electric-600" onClick={clearFilters}>Clear filters</button>
-      </div>
+      </form>
     </section>
-    <div className="mb-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600"><strong>Evidence ≠ availability ≠ verification ≠ payment eligibility.</strong> Planned, ongoing, under-construction, completed and regulatory-recorded projects remain discoverable. Request coverage is separately declared; evidence alone never authorizes a connection request. Real companies remain searchable without being onboarded or payment-enabled.</div>
-    {loading ? <Loading label="Finding providers serving your location…" /> : error ? <ErrorState message={error} retry={load} /> : providers.length === 0 ? <EmptyState title="No providers match this location and filters" action={<button className="btn-ghost" onClick={clearFilters}>Clear filters</button>}><p>Try another community, LGA, project status or category. A planned project is not shown as operational coverage.</p></EmptyState> : <>
-      <div className="mb-4 flex items-center justify-between"><p className="text-sm font-semibold text-slate-600">{providers.length} provider{providers.length === 1 ? '' : 's'}</p><p className="text-xs text-slate-400">Confirmed prices only; contact the provider for pricing when no plan is listed</p></div>
+    <div className="mb-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600"><strong>Listings and subscription plans are separate.</strong> A provider can appear in state results even if it has not published a subscription plan. Provider coverage, onboarding, verification and electricity delivery are not guaranteed by a search result.</div>
+    {loading ? <Loading label={`Searching provider listings${state ? ` in ${state}` : ''}…`} /> : error ? <ErrorState message={error} retry={() => { void runSearch(); }} /> : !hasSearched ? <EmptyState title="Choose a state to search"><p>Select a state and press Search to find the listed companies with declared coverage there.</p></EmptyState> : searchChanged ? <EmptyState title="Search options changed"><p>Press Search to update results for {state || 'your selected state'}{billing ? ` and ${billing.toLowerCase()} subscriptions` : ''}.</p></EmptyState> : providers.length === 0 ? <EmptyState title={`No provider listings found in ${searchedState}`} action={<button className="btn-ghost" onClick={clearSearch}>Clear search</button>}><p>{searchedBilling ? `No listings with a published ${searchedBilling.toLowerCase()} plan matched this state. Try “Any subscription type” to see all listed companies with state coverage.` : 'Try another state. Search results are based on provider-declared state coverage.'}</p></EmptyState> : <>
+      <div className="mb-4 flex items-center justify-between"><p className="text-sm font-semibold text-slate-600">{providers.length} provider listing{providers.length === 1 ? '' : 's'} in {searchedState}</p><p className="text-xs text-slate-400">{searchedBilling ? `${searchedBilling} subscription type` : 'All subscription types'}</p></div>
       <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">{providers.map((provider) => <ProviderCard key={provider.id} provider={provider} compare selected={compareIds.includes(provider.id)} onToggleCompare={() => toggleCompare(provider.id)} />)}</div>
     </>}
     {!user && <div className="mt-8 rounded-2xl bg-forest-50 p-5 text-sm text-forest-800"><strong>Want to save your location and request a connection?</strong><p className="mt-1 text-forest-700/70">Create a consumer account or use a demo consumer account to continue.</p><Link to="/register" className="mt-3 inline-block font-bold underline">Create an account</Link></div>}

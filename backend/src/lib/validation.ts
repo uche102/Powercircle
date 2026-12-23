@@ -28,6 +28,10 @@ export const serviceAreaSchema = z.object({
 });
 export const providerInputSchema = z.object({
   name: z.string().min(2).max(120), description: z.string().min(10).max(2000), category: categorySchema,
+  contactPhone: z.string().trim().max(32).refine((value) => {
+    const digits = value.replace(/\D/g, '');
+    return !value || (/^[+\d().\s-]+$/.test(value) && digits.length >= 7 && digits.length <= 15);
+  }, 'Enter a valid provider-controlled contact number or leave it blank.').optional().or(z.literal('')),
   serviceAreas: z.array(serviceAreaSchema).min(1).max(50),
   evidence: z.array(providerEvidenceSchema).max(200).optional(),
   residential: z.boolean(), commercial: z.boolean(),
@@ -60,6 +64,7 @@ export const providerOwnerSetupSchema = z.object({ name: z.string().min(2).max(1
 export const consumerWalletChallengeSchema = z.object({ publicKey: stellarAddress, network: z.literal('testnet'), adapter: z.string().min(1).max(40) }).strict();
 export const consumerWalletProofSchema = z.object({ publicKey: stellarAddress, signedXdr: z.string().min(1).max(20000) }).strict();
 export const requestSchema = z.object({ providerId: z.string().min(1), planId: z.string().min(1), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5).max(300), note: z.string().max(1000).optional() });
+export const requestMessageSchema = z.object({ body: z.string().trim().min(1).max(2000) }).strict();
 export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'Rejected', 'Active', 'Completed', 'Cancelled']) });
 export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });
 export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });

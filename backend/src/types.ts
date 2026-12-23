@@ -113,6 +113,8 @@ export interface Provider {
   name: string;
   description: string;
   category: ProviderCategory;
+  /** Optional real provider-entered phone; API exposes it only to signed-in consumers. */
+  contactPhone?: string;
   verification: VerificationStatus;
   regulatoryNote: string;
   serviceAreas: ServiceArea[];
@@ -146,6 +148,15 @@ export interface Provider {
   /** True when this listing uses the single platform-owned shared demo receiver. */
   sharedAccount?: boolean;
 }
+export interface RequestMessage {
+  id: string;
+  requestId: string;
+  senderId: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface ConnectionRequest {
   id: string;
   /** User ID used for ownership checks. */
@@ -334,6 +345,7 @@ export interface Store {
   updateUserLocation(userId: string, state: string, city: string): Promise<User>;
   listProviders(filters?: ProviderFilters): Promise<Provider[]>;
   getProvider(id: string): Promise<Provider | undefined>;
+  getProviderContactPhone(providerId: string): Promise<string | undefined>;
   getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined>;
   updateProvider(userId: string, input: ProviderInput, providerId?: string): Promise<Provider>;
   updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider>;
@@ -344,6 +356,8 @@ export interface Store {
   listRequests(user: User): Promise<ConnectionRequest[]>;
   createRequest(input: { consumer: User; providerId: string; planId: string; state: string; city: string; address: string; note?: string }): Promise<ConnectionRequest>;
   transitionRequest(id: string, status: RequestStatus, actor: User): Promise<ConnectionRequest>;
+  listRequestMessages(requestId: string, actor: User): Promise<RequestMessage[]>;
+  sendRequestMessage(input: { requestId: string; actor: User; body: string }): Promise<RequestMessage>;
   listSubscriptions(user: User): Promise<Subscription[]>;
   updateSubscription(id: string, status: Subscription['status'], actor: User): Promise<Subscription>;
   listPayments(user: User): Promise<Payment[]>;
@@ -386,6 +400,8 @@ export interface ProviderInput {
   name: string;
   description: string;
   category: ProviderCategory;
+  /** Optional provider-entered contact number; no numbers are seeded or invented. */
+  contactPhone?: string;
   serviceAreas: ServiceArea[];
   /** Omitted means preserve existing evidence during a profile update. */
   evidence?: ProviderProjectEvidenceInput[];

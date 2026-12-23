@@ -14,6 +14,7 @@ export default function ProviderDetailsPage() {
   const { id = '' } = useParams();
   const { user } = useAuth();
   const [provider, setProvider] = useState<Provider | null>(null);
+  const [contactPhone, setContactPhone] = useState('');
   const [reviews, setReviews] = useState<Review[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -36,6 +37,12 @@ export default function ProviderDetailsPage() {
     finally { setLoading(false); }
   }, [id]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (user?.role !== 'consumer') { setContactPhone(''); return; }
+    let active = true;
+    api<{ phoneNumber?: string }>(`/providers/${id}/contact`).then((result) => { if (active) setContactPhone(result.phoneNumber || ''); }).catch(() => { if (active) setContactPhone(''); });
+    return () => { active = false; };
+  }, [id, user?.id, user?.role]);
   useEffect(() => { if (user?.state) setState(user.state); if (user?.city) setCity(user.city); }, [user]);
   const openRequest = (plan: Plan) => {
     if (provider?.testnetDemo) {
@@ -66,6 +73,7 @@ export default function ProviderDetailsPage() {
   return <Layout><div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8"><Link to="/marketplace" className="mb-5 inline-block text-sm font-semibold text-slate-500 hover:text-forest-700">← Marketplace</Link><PageHeader eyebrow={testnetDemo ? 'Platform-owned Testnet demonstration' : provider.demo ? 'Demo Provider · fictional listing' : 'Provider profile'} title={provider.name} description={provider.description} actions={<div className="flex flex-wrap gap-2">{testnetDemo ? <TestnetDemoBadge /> : provider.demo && <DemoProviderBadge />}{!provider.available && <NotOnboardedBadge />}{provider.verification !== 'Verified (platform)' && <NotVerifiedBadge />}<PaymentEligibilityBadge eligible={provider.paymentEligible} testnetDemo={testnetDemo} /><StatusBadge status={provider.verification} /></div>} />
     {demoContent && <DemoNotice>{testnetDemo ? 'PowerCircle Testnet Demo Provider is a platform-owned payment demonstration. It is not a real company partnership, regulatory verification, or electricity delivery.' : 'Demo provider, review, and verification records are labeled individually. Demo verification is not regulatory licensing or independent verification; no electricity delivery is claimed.'}</DemoNotice>}
     {!testnetDemo && <section className="mb-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600"><strong>Real-provider payment boundary:</strong> the six real companies remain searchable as public project evidence. They cannot receive PowerCircle payments until actual onboarding, platform verification, and a confirmed plan price are complete. A provider wallet is not used for this Testnet demonstration; the destination is PowerCircle’s shared demonstration wallet.</section>}
+    {user?.role === 'consumer' && <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-4"><h2 className="text-sm font-bold text-forest-900">Provider contact</h2>{contactPhone ? <><a className="mt-2 inline-block text-sm font-semibold text-forest-700 underline" href={`tel:${contactPhone.replace(/[^+0-9]/g, '')}`}>{contactPhone}</a><p className="mt-1 text-xs text-slate-500">Provider-supplied number; not independently verified. In-app chat is available on a request.</p></> : <p className="mt-2 text-xs text-slate-500">No provider contact number has been supplied. You can message the provider after submitting a request.</p>}</section>}
     {(!provider.available || provider.verification !== 'Verified (platform)') && <section className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900"><p className="font-bold">{!provider.available ? 'Not yet onboarded' : 'Not verified by PowerCircle'}</p><p className="mt-1">{!provider.available ? 'This company has not completed PowerCircle onboarding. ' : ''}{provider.verification !== 'Verified (platform)' ? 'Not verified by PowerCircle. ' : ''}Public project or regulatory information is not PowerCircle verification, partnership, confirmed service availability, or a confirmed tariff. Contact the provider for pricing.</p></section>}
     {success && <div className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900"><p className="font-bold">{success.testnetDemo ? 'Testnet demonstration request created' : 'Request submitted — pending provider review'}</p><p className="mt-1">Reference {success.id}. {success.testnetDemo ? 'This is a platform-owned Testnet workflow only; no real provider review, physical connection, or electricity delivery is claimed.' : 'Acceptance will not mean that electricity has been physically connected.'}</p><Link to="/requests" className="mt-3 inline-block font-bold underline">Track this request →</Link></div>}
     {error && <div className="mb-6"><ErrorState message={error} /></div>}

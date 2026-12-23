@@ -111,6 +111,34 @@ describe('PrismaStore shared provider-account queries', () => {
   });
 });
 
+describe('PrismaStore request conversations', () => {
+  it('limits conversation reads and sends to the request consumer or provider', async () => {
+    const requestFindUnique = vi.fn().mockResolvedValue({
+      id: 'request-1', status: 'PENDING', providerId: 'provider-1',
+      consumer: { userId: 'consumer-1' }, provider: { userId: 'provider-1-user' },
+    });
+    const messageFindMany = vi.fn().mockResolvedValue([{ id: 'message-1', requestId: 'request-1', senderUserId: 'consumer-1', body: 'Hello', createdAt, sender: { name: 'Consumer' } }]);
+    const messageCreate = vi.fn().mockResolvedValue({ id: 'message-2', requestId: 'request-1', senderUserId: 'provider-1-user', body: 'Reply', createdAt, sender: { name: 'Provider' } });
+    const store = new PrismaStore({ connectionRequest: { findUnique: requestFindUnique }, connectionMessage: { findMany: messageFindMany, create: messageCreate } });
+    const consumer = { id: 'consumer-1', name: 'Consumer', email: 'consumer@example.test', role: 'consumer' as const, createdAt: createdAt.toISOString() };
+    const provider = { id: 'provider-1-user', name: 'Provider', email: 'provider@example.test', role: 'provider' as const, createdAt: createdAt.toISOString() };
+
+    const messages = await store.listRequestMessages('request-1', consumer);
+    expect(messages[0]).toMatchObject({ id: 'message-1', senderName: 'Consumer', body: 'Hello' });
+    const sent = await store.sendRequestMessage({ requestId: 'request-1', actor: provider, body: 'Reply' });
+    expect(sent.senderId).toBe(provider.id);
+    expect(messageCreate.mock.calls[0][0].data).toMatchObject({ requestId: 'request-1', senderUserId: provider.id, body: 'Reply' });
+
+    await expect(store.listRequestMessages('request-1', { ...consumer, id: 'other-consumer' })).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it('returns no phone when the additive contact column is not deployed', async () => {
+    const missingColumn = Object.assign(new Error('column ProviderProfile.contactPhone does not exist'), { code: 'P2022' });
+    const store = new PrismaStore({ providerProfile: { findUnique: vi.fn().mockRejectedValue(missingColumn) } });
+    await expect(store.getProviderContactPhone('provider-1')).resolves.toBeUndefined();
+  });
+});
+
 describe('PrismaStore provider registration boundaries', () => {
   it('persists submitted availability but never accepts a registration wallet key', async () => {
     const forgedKey = Keypair.random().publicKey();
