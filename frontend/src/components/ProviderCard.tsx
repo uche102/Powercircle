@@ -43,7 +43,7 @@ export function ProviderCard({ provider, compare = false, selected = false, onTo
         <div className="mt-2"><ProviderEvidence provider={provider} compact /></div>
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
-        <PaymentEligibilityBadge eligible={provider.paymentEligible} testnetDemo={testnetDemo} />
+        <PaymentEligibilityBadge eligible={provider.paymentEligible} testnetDemo={provider.paymentEligible === true} />
         <span className="badge bg-slate-100 text-slate-600">{provider.available ? 'Listing available' : 'Not currently available'}</span>
       </div>
       <div className="mt-5 flex items-end justify-between border-t border-slate-100 pt-4">

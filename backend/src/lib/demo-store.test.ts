@@ -84,16 +84,17 @@ describe('PowerCircle marketplace rules', () => {
     await expect(store.verifyProvider({ providerId: 'demo-provider-enugu-sun', status: 'Verified (platform)', note: 'No evidence', documents: [], reviewer: admin })).rejects.toBeInstanceOf(DomainError);
   });
 
-  it('rejects chain payment preparation for an unonboarded provider even with a quote and destination', async () => {
+  it('allows a pending but available provider listing in shared Testnet demos without using its wallet', async () => {
     const store = new DemoStore();
     const profile = (await store.getProvider('demo-provider-greengrid'))!;
     const consumerUser = await consumer(store);
     const source = Keypair.random().publicKey();
-    await authorizeWallet(store, profile.id, 'demo-user-greengrid');
     const quote = await store.createStellarQuote({ consumer: consumerUser, providerId: profile.id, planId: profile.plans[0].id, source });
-    await store.updateProvider('demo-user-greengrid', { ...profile, available: false, verification: 'Pending verification' });
-    await expect(store.createStellarPayment({ consumer: consumerUser, requestId: 'demo-request-active', source, amountAsset: '1' })).rejects.toThrow('not onboarded and verified');
-    await expect(store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, planId: quote.planId, source, quote })).rejects.toThrow('not onboarded and verified');
+    await store.updateProvider('demo-user-greengrid', { ...profile, available: true, verification: 'Pending verification', stellarPublicKey: undefined, stellarWalletVerified: false });
+    const payment = await store.createDirectStellarPayment({ consumer: consumerUser, providerId: profile.id, planId: quote.planId, source, quote });
+    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
+    expect(payment.providerId).toBe(profile.id);
+    expect(payment.stellarDestination).not.toBe(profile.stellarPublicKey);
   });
 
   it('binds request quotes and payments to the configured shared Testnet destination without a provider wallet', async () => {

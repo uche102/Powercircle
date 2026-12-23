@@ -26,7 +26,8 @@ vi.mock('../lib/varialWallet', () => ({
 const PASSPHRASE = 'Test SDF Network ; September 2015';
 const ADDRESS = 'GCTESTNETPUBLICKEY';
 const ADDRESS_B = 'GDSECONDTESTNETPUBLICKEY';
-const PROVIDER_ADDRESS = 'GPPROVIDERCONFIGUREDPUBLICKEY';
+const SHARED_RECEIVER = 'GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2';
+const PROVIDER_WALLET = 'GPPROVIDERCONFIGUREDPUBLICKEY';
 const HASH = 'a'.repeat(64);
 const EXPLORER_URL = `https://stellar.expert/explorer/testnet/tx/${HASH}`;
 
@@ -42,7 +43,7 @@ const directProvider: Provider = {
   category: 'Solar', verification: 'Verified (platform)', regulatoryNote: 'Demonstration only',
   serviceAreas: [{ state: 'Enugu', cities: ['Enugu'] }], services: [],
   plans: [{ id: 'plan-1', name: 'Confirmed test plan', priceNGN: 1000, unit: 'per month', billing: 'Monthly', description: 'Confirmed test price' }], requirements: [],
-  residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_ADDRESS,
+  residential: true, commercial: false, available: true, stellarPublicKey: PROVIDER_WALLET,
   stellarNetwork: 'testnet', stellarWalletVerified: true, stellarWalletCheckedAt: '2026-01-01T00:00:00.000Z', paymentEligible: true,
   rating: 5, reviewCount: 1, demo: true,
 };
@@ -52,7 +53,7 @@ function payment(status: PaymentStatus): Payment {
     id: 'payment-1', requestId: request.id, planId: request.planId, planName: request.planName,
     consumerId: request.consumerId, providerId: request.providerId, amountNGN: 1000,
     asset: 'XLM', amountAsset: '1', status, network: 'testnet', demo: false,
-    stellarSource: ADDRESS, stellarDestination: PROVIDER_ADDRESS, stellarMemo: 'PC-payment-1',
+    stellarSource: ADDRESS, stellarDestination: SHARED_RECEIVER, stellarMemo: 'PC-payment-1',
     stellarTxHash: ['Submitted', 'Verification pending', 'Verified', 'Failed'].includes(status) ? HASH : undefined,
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   };
@@ -61,12 +62,12 @@ function payment(status: PaymentStatus): Payment {
 const prepared = {
   paymentId: 'payment-1', unsignedXdr: 'unsigned-envelope', txHash: HASH,
   network: 'testnet' as const, networkPassphrase: PASSPHRASE, payment: payment('Pending'),
-  source: ADDRESS, destination: PROVIDER_ADDRESS, asset: 'XLM' as const, amount: '1', memo: 'PC-payment-1',
+  source: ADDRESS, destination: SHARED_RECEIVER, asset: 'XLM' as const, amount: '1', memo: 'PC-payment-1',
 };
 
 const quotedQuote = {
   quoteId: 'quote-1', requestId: request.id, paymentType: 'request', planId: request.planId, planName: request.planName,
-  consumerId: request.consumerId, providerId: request.providerId, source: ADDRESS, destination: PROVIDER_ADDRESS,
+  consumerId: request.consumerId, providerId: request.providerId, source: ADDRESS, destination: SHARED_RECEIVER,
   amountNGN: 1000, ngnPerXlm: '1500.00', amountXlm: '0.6666667', quotedXlm: '0.6666667',
   networkFee: '0.0000100', networkFeeStroops: '100', createdAt: '2026-01-01T00:00:00.000Z',
   expiresAt: '2099-01-01T00:00:00.000Z', demonstrationOnly: true,
@@ -160,7 +161,7 @@ describe('PaymentPanel wallet integration', () => {
     expect(body).toEqual({ requestId: request.id, source: ADDRESS });
     expect(body).not.toHaveProperty('destination');
     expect(container.textContent).toContain('Review before signing');
-    expect(container.textContent).toContain(PROVIDER_ADDRESS);
+    expect(container.textContent).toContain(SHARED_RECEIVER);
     expect(mocks.signVarialTransaction).not.toHaveBeenCalled();
   });
 
@@ -207,7 +208,35 @@ describe('PaymentPanel wallet integration', () => {
     expect(container.textContent).toContain('Solar');
     expect(container.textContent).toContain('Verified (platform)');
     expect(container.textContent).toContain('Enugu: Enugu');
-    expect(container.textContent).toContain(PROVIDER_ADDRESS);
+    expect(container.textContent).toContain(SHARED_RECEIVER);
+  });
+
+  it('allows an unverified available listing through the clearly labeled shared Testnet demo flow', async () => {
+    const directQuote = {
+      ...quotedQuote, quoteId: 'quote-unverified', requestId: undefined, paymentType: 'direct' as const,
+      planId: 'plan-1', planName: 'Confirmed test plan',
+    };
+    const directPrepared = {
+      ...quotedPrepared, quoteId: directQuote.quoteId, quote: directQuote,
+      payment: { ...quotedPrepared.payment, requestId: undefined, planId: 'plan-1', planName: 'Confirmed test plan', paymentType: 'direct' as const, amountNGN: 1000 },
+    };
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === '/payments/stellar/quote') return { ...directQuote, quote: directQuote };
+      if (path === '/payments/stellar/prepare') return directPrepared;
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+    await render(<VarialWalletProvider><PaymentPanel provider={{
+      ...directProvider, verification: 'Pending verification', stellarPublicKey: undefined,
+      stellarWalletVerified: false, paymentEligible: true,
+      paymentEligibilityReason: 'Testnet demonstration only: provider verification and wallet are not required.',
+    }} onRefresh={vi.fn()} /></VarialWalletProvider>);
+    await click(button('Connect Wallet'));
+    await click(button('Get NGN quote & prepare Testnet payment'));
+    expect(container.textContent).toContain('Unverified listing — Testnet demo only');
+    expect(container.textContent).toContain('does not verify the provider or pay the provider');
+    expect(container.textContent).toContain(SHARED_RECEIVER);
+    expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/quote', expect.anything());
+    expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/prepare', expect.anything());
   });
 
   it('shows review details before signing and renders verified hash and Explorer link', async () => {
@@ -325,7 +354,7 @@ describe('PaymentPanel wallet integration', () => {
       ...directProvider, demo: false, paymentEligible: false,
       paymentEligibilityReason: 'Real providers require actual onboarding and a valid provider-controlled destination.',
     }} onRefresh={vi.fn()} /></VarialWalletProvider>);
-    expect(container.textContent).toContain('Real provider payments are disabled');
+    expect(container.textContent).toContain('Testnet payment demonstration unavailable');
     expect(container.textContent).toContain('actual onboarding');
     expect(mocks.api).not.toHaveBeenCalled();
   });
