@@ -7,7 +7,7 @@ export const PROVIDER_LISTING_KEY = 'powercircle.providerListing';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '/api';
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) { super(message); this.name = 'ApiError'; }
+  constructor(message: string, public readonly status: number, public readonly referenceId?: string) { super(message); this.name = 'ApiError'; }
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -21,7 +21,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   try { response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers }); }
   catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError(data.error || 'Something went wrong. Please try again.', response.status);
+  if (!response.ok) throw new ApiError(data.error || 'Something went wrong. Please try again.', response.status, data.referenceId);
   return data as T;
 }
 
