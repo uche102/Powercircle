@@ -1,5 +1,6 @@
 export const TOKEN_KEY = 'powercircle.token';
 export const USER_KEY = 'powercircle.user';
+export const PROVIDER_LISTING_KEY = 'powercircle.providerListing';
 
 // Same-origin deployments use the Vite proxy or a web-server /api rewrite.
 // For a separately hosted API, provide the full base URL including /api.
@@ -14,6 +15,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
+  const providerListing = localStorage.getItem(PROVIDER_LISTING_KEY);
+  if (providerListing) headers.set('X-Provider-Listing', providerListing);
   let response: Response;
   try { response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers }); }
   catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }

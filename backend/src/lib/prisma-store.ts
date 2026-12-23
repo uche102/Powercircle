@@ -11,7 +11,7 @@ import {
 } from './quotes.js';
 import { formatStellarUnits } from './xlm.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, ConsumerWalletConnection, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, ProviderProjectEvidenceInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
   VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
@@ -39,7 +39,7 @@ const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFICATION
 
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : value;
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
-const providerInclude = { user: true, serviceAreas: true, evidence: true, services: { include: { plans: true } }, reviews: true } as const;
+const providerInclude = { user: true, providerAccount: { select: { id: true, ownerUserId: true } }, serviceAreas: true, evidence: true, services: { include: { plans: true } }, reviews: true } as const;
 const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
 const paymentInclude = { consumer: { include: { user: true } }, provider: { include: { serviceAreas: true } }, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
 // Authentication only needs stable identity/profile fields. Do not include the
@@ -49,18 +49,21 @@ const authUserSelect = {
   id: true, name: true, email: true, passwordHash: true, role: true, createdAt: true,
   consumerProfile: { select: { state: true, city: true } },
   providerProfile: { select: { id: true } },
+  providerAccount: { select: { profiles: { select: { id: true }, orderBy: { id: 'asc' } } } },
 } as const;
 const authUserWithoutPasswordSelect = {
   id: true, name: true, email: true, role: true, createdAt: true,
   consumerProfile: { select: { state: true, city: true } },
   providerProfile: { select: { id: true } },
+  providerAccount: { select: { profiles: { select: { id: true }, orderBy: { id: 'asc' } } } },
 } as const;
 
 function userFromRecord(record: any): User {
+  const providerIds = [...new Set([record.providerProfile?.id, ...(record.providerAccount?.profiles ?? []).map((item: any) => item.id)].filter(Boolean))] as string[];
   return {
     id: record.id, name: record.name, email: record.email, role: roleFromDb[record.role as keyof typeof roleFromDb],
     state: record.consumerProfile?.state, city: record.consumerProfile?.city,
-    providerId: record.providerProfile?.id, createdAt: iso(record.createdAt),
+    providerId: providerIds[0], providerIds, createdAt: iso(record.createdAt),
   };
 }
 function planFromRecord(record: any): Plan {
@@ -115,7 +118,7 @@ function providerFromRecord(record: any): Provider {
   const reviews: Review[] = (record.reviews ?? []).map((review: any) => ({ id: review.id, providerId: review.providerId, author: review.author, rating: review.rating, comment: review.comment, createdAt: iso(review.createdAt), demo: isDemoReviewRecord(review) }));
   const plans = services.flatMap((service) => service.plans);
   return {
-    id: record.id, userId: record.userId, name: record.name, description: record.description,
+    id: record.id, userId: record.userId ?? record.providerAccount?.ownerUserId ?? '', name: record.name, description: record.description,
     category: categoryFromDb[record.category as keyof typeof categoryFromDb],
     verification: verificationFromDb[record.verification as keyof typeof verificationFromDb], regulatoryNote: record.regulatoryNote,
     serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities: [...cities] })), evidence, services, plans,
@@ -129,6 +132,7 @@ function providerFromRecord(record: any): Provider {
     headquartersCheckedAt: record.headquartersCheckedAt ? iso(record.headquartersCheckedAt) : undefined,
     rating: reviews.length ? Math.round((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length) * 10) / 10 : 0,
     reviewCount: reviews.length, demo: isDemoProviderRecord(record), testnetDemo: isTestnetDemoProviderRecord(record),
+    sharedAccount: Boolean(record.providerAccountId),
   };
 }
 function requestFromRecord(record: any): ConnectionRequest {
@@ -254,6 +258,66 @@ export class PrismaStore implements Store {
     await this.addAudit(userFromRecord(created), 'account.registered', `${input.role} account ${record.email}`);
     return userFromRecord(created);
   }
+  async createProviderOwner(input: { name: string; passwordHash: string }): Promise<User> {
+    const ownerEmail = 'nwakoruche192@gmail.com';
+    const userId = await this.db.$transaction(async (tx: any) => {
+      const account = await tx.providerAccount.findUnique({ where: { ownerEmail } });
+      if (!account) throw new DomainError('Shared provider-owner account is not initialized.', 503);
+      if (account.ownerUserId || await tx.user.findUnique({ where: { email: ownerEmail } })) {
+        throw new DomainError('Shared provider-owner setup has already been completed.', 409);
+      }
+      const user = await tx.user.create({ data: { name: input.name, email: ownerEmail, passwordHash: input.passwordHash, role: 'PROVIDER' } });
+      const claimed = await tx.providerAccount.updateMany({ where: { id: account.id, ownerUserId: null }, data: { ownerUserId: user.id } });
+      if (claimed.count !== 1) throw new DomainError('Shared provider-owner setup has already been completed.', 409);
+      return user.id as string;
+    });
+    const user = await this.findUserById(userId);
+    if (!user) throw new Error('Provider owner was created but could not be loaded.');
+    await this.addAudit(user, 'provider.owner_setup_completed', 'Shared provider account owner login provisioned.');
+    return user;
+  }
+  async listProviderListings(userId: string): Promise<Provider[]> {
+    const records = await this.db.providerProfile.findMany({
+      where: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
+      include: providerInclude, orderBy: { name: 'asc' },
+    });
+    return records.map(providerFromRecord);
+  }
+  async beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void> {
+    await this.db.consumerWallet.upsert({
+      where: { userId_network_publicKey: { userId: input.userId, network: 'testnet', publicKey: input.publicKey } },
+      create: { userId: input.userId, network: 'testnet', publicKey: input.publicKey, adapter: input.adapter ?? null, connected: false, challengeNonce: input.challengeNonce, challengeXdr: input.challengeXdr, challengeExpiresAt: input.expiresAt },
+      update: { adapter: input.adapter ?? null, connected: false, challengeNonce: input.challengeNonce, challengeXdr: input.challengeXdr, challengeExpiresAt: input.expiresAt },
+    });
+  }
+  async findConsumerWalletChallenge(userId: string, publicKey: string) {
+    const row = await this.db.consumerWallet.findUnique({ where: { userId_network_publicKey: { userId, network: 'testnet', publicKey } } });
+    if (!row?.challengeNonce || !row.challengeXdr || !row.challengeExpiresAt || row.challengeExpiresAt <= new Date()) return undefined;
+    return { id: row.id, challengeNonce: row.challengeNonce, challengeXdr: row.challengeXdr, challengeExpiresAt: row.challengeExpiresAt };
+  }
+  async completeConsumerWalletLink(input: { userId: string; publicKey: string; challengeNonce: string }): Promise<ConsumerWalletConnection> {
+    const record = await this.db.$transaction(async (tx: any) => {
+      const row = await tx.consumerWallet.findUnique({ where: { userId_network_publicKey: { userId: input.userId, network: 'testnet', publicKey: input.publicKey } } });
+      if (!row || row.challengeNonce !== input.challengeNonce || !row.challengeExpiresAt || row.challengeExpiresAt <= new Date()) {
+        throw new DomainError('Wallet challenge expired or has already been used. Request a new connection challenge.', 409);
+      }
+      const consumed = await tx.consumerWallet.updateMany({ where: { id: row.id, userId: input.userId, challengeNonce: input.challengeNonce, challengeExpiresAt: { gt: new Date() } }, data: { connected: true, verifiedAt: new Date(), challengeNonce: null, challengeXdr: null, challengeExpiresAt: null } });
+      if (consumed.count !== 1) throw new DomainError('Wallet challenge expired or has already been used. Request a new connection challenge.', 409);
+      await tx.consumerWallet.updateMany({ where: { userId: input.userId, id: { not: row.id }, connected: true }, data: { connected: false } });
+      return tx.consumerWallet.findUnique({ where: { id: row.id } });
+    });
+    return { id: record.id, publicKey: record.publicKey, network: 'testnet', adapter: record.adapter ?? undefined, connected: record.connected, verifiedAt: record.verifiedAt ? iso(record.verifiedAt) : undefined, createdAt: iso(record.createdAt) };
+  }
+  async listConsumerWallets(userId: string): Promise<ConsumerWalletConnection[]> {
+    const rows = await this.db.consumerWallet.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
+    return rows.map((row: any) => ({ id: row.id, publicKey: row.publicKey, network: 'testnet', adapter: row.adapter ?? undefined, connected: row.connected, verifiedAt: row.verifiedAt ? iso(row.verifiedAt) : undefined, createdAt: iso(row.createdAt) }));
+  }
+  async disconnectConsumerWallet(userId: string, walletId: string): Promise<ConsumerWalletConnection> {
+    const row = await this.db.consumerWallet.findFirst({ where: { id: walletId, userId } });
+    if (!row) throw new DomainError('Wallet not found.', 404);
+    const updated = await this.db.consumerWallet.update({ where: { id: walletId }, data: { connected: false, challengeNonce: null, challengeXdr: null, challengeExpiresAt: null } });
+    return { id: updated.id, publicKey: updated.publicKey, network: 'testnet', adapter: updated.adapter ?? undefined, connected: false, verifiedAt: updated.verifiedAt ? iso(updated.verifiedAt) : undefined, createdAt: iso(updated.createdAt) };
+  }
   async updateUserLocation(userId: string, state: string, city: string): Promise<User> {
     await this.db.consumerProfile.update({ where: { userId }, data: { state, city } });
     return (await this.findUserById(userId))!;
@@ -273,17 +337,22 @@ export class PrismaStore implements Store {
     const record = await this.db.providerProfile.findUnique({ where: { id: providerId }, include: providerInclude });
     return record ? providerFromRecord(record) : undefined;
   }
-  async getProviderByUser(userId: string): Promise<Provider | undefined> {
-    const record = await this.db.providerProfile.findUnique({ where: { userId }, include: providerInclude });
+  async getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined> {
+    const record = await this.db.providerProfile.findFirst({
+      where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
+      include: providerInclude, orderBy: { id: 'asc' },
+    });
     return record ? providerFromRecord(record) : undefined;
   }
-  async updateProvider(userId: string, input: ProviderInput): Promise<Provider> {
-    const existing = await this.db.providerProfile.findUnique({ where: { userId } });
+  async updateProvider(userId: string, input: ProviderInput, providerId?: string): Promise<Provider> {
+    const existing = await this.db.providerProfile.findFirst({
+      where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
+    });
     if (!existing) throw new DomainError('Provider profile not found.', 404);
     const operations = [
       this.db.providerProfile.update({ where: { id: existing.id }, data: {
         name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
-        residential: input.residential, commercial: input.commercial, available: input.available,
+        residential: input.residential, commercial: input.commercial, available: existing.providerAccountId ? false : input.available,
         headquartersState: input.headquartersState || null, headquartersCity: input.headquartersCity || null,
         headquartersAddress: input.headquartersAddress || null, headquartersSourceUrl: input.headquartersSourceUrl || null,
         headquartersCheckedAt: input.headquartersCheckedAt ? new Date(input.headquartersCheckedAt) : null,
@@ -302,13 +371,14 @@ export class PrismaStore implements Store {
   }
   async updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider> {
     if (!['provider', 'admin'].includes(input.actor.role)) throw new DomainError('Only providers or administrators can manage receiving wallets.', 403);
-    const record = input.providerId
-      ? await this.db.providerProfile.findUnique({ where: { id: input.providerId } })
-      : await this.db.providerProfile.findUnique({ where: { userId: input.userId } });
-    if (!record) throw new DomainError('Provider profile not found.', 404);
-    if (input.actor.role === 'provider' && record.userId !== input.actor.id) {
-      throw new DomainError('You cannot manage another provider receiving wallet.', 403);
-    }
+    const record = input.actor.role === 'provider'
+      ? await this.db.providerProfile.findFirst({
+        where: { ...(input.providerId ? { id: input.providerId } : {}), OR: [{ userId: input.actor.id }, { providerAccount: { ownerUserId: input.actor.id } }] },
+      })
+      : input.providerId ? await this.db.providerProfile.findUnique({ where: { id: input.providerId } })
+        : await this.db.providerProfile.findUnique({ where: { userId: input.userId } });
+    if (!record) throw new DomainError('Provider profile not found or not owned by this account.', 404);
+    if (record.providerAccountId) throw new DomainError('This listing uses the PowerCircle shared Testnet demonstration receiver; per-listing wallet changes are disabled.', 409);
     const key = (input.stellarPublicKey ?? '').trim();
     if (key && !isValidStellarAddress(key)) throw new DomainError('Enter a valid Stellar public address.', 400);
     if (input.stellarNetwork && input.stellarNetwork !== 'testnet') throw new DomainError('Only Stellar Testnet receiving wallets are supported.', 400);
@@ -319,34 +389,31 @@ export class PrismaStore implements Store {
     await this.addAudit(input.actor, 'provider.wallet_updated', `${record.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
     return (await this.getProvider(record.id))!;
   }
-  async createService(userId: string, input: ServiceInput): Promise<Service> {
-    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
+  async createService(userId: string, input: ServiceInput, providerId?: string): Promise<Service> {
+    const provider = await this.db.providerProfile.findFirst({ where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] } });
     if (!provider) throw new DomainError('Provider profile not found.', 404);
-    const record = await this.db.electricService.create({ data: { providerId: provider.id, name: input.name, description: input.description, category: categoryToDb[input.category], requirements: input.requirements, residential: input.residential, commercial: input.commercial, available: input.available } });
+    const record = await this.db.electricService.create({ data: { providerId: provider.id, name: input.name, description: input.description, category: categoryToDb[input.category], requirements: input.requirements, residential: input.residential, commercial: input.commercial, available: provider.providerAccountId ? false : input.available } });
     return { id: record.id, name: record.name, description: record.description, category: input.category, residential: record.residential, commercial: record.commercial, available: record.available, requirements: input.requirements, plans: [] };
   }
   async updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service> {
-    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
-    const service = await this.db.electricService.findFirst({ where: { id: serviceId, providerId: provider?.id }, include: { plans: true } });
+    const service = await this.db.electricService.findFirst({ where: { id: serviceId, provider: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] } }, include: { plans: true, provider: true } });
     if (!service) throw new DomainError('Service not found.', 404);
     const record = await this.db.electricService.update({ where: { id: serviceId }, data: {
       ...(input.name !== undefined ? { name: input.name } : {}), ...(input.description !== undefined ? { description: input.description } : {}),
       ...(input.category !== undefined ? { category: categoryToDb[input.category] } : {}), ...(input.requirements !== undefined ? { requirements: input.requirements } : {}),
       ...(input.residential !== undefined ? { residential: input.residential } : {}), ...(input.commercial !== undefined ? { commercial: input.commercial } : {}),
-      ...(input.available !== undefined ? { available: input.available } : {}),
+      ...(input.available !== undefined ? { available: service.provider.providerAccountId ? false : input.available } : {}),
     } });
     return { id: record.id, name: record.name, description: record.description, category: input.category ?? categoryFromDb[record.category as keyof typeof categoryFromDb], residential: record.residential, commercial: record.commercial, available: record.available, requirements: jsonArray(record.requirements), plans: service.plans.map(planFromRecord) };
   }
   async createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan> {
-    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
-    const service = await this.db.electricService.findFirst({ where: { id: serviceId, providerId: provider?.id } });
+    const service = await this.db.electricService.findFirst({ where: { id: serviceId, provider: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] } } });
     if (!service) throw new DomainError('Service not found.', 404);
     const record = await this.db.pricingPlan.create({ data: { serviceId, name: input.name, priceNGN: input.priceNGN, unit: input.unit, billing: input.billing, description: input.description } });
     return planFromRecord(record);
   }
   async updatePlan(userId: string, planId: string, input: Partial<PlanInput>): Promise<Plan> {
-    const provider = await this.db.providerProfile.findUnique({ where: { userId } });
-    const plan = await this.db.pricingPlan.findFirst({ where: { id: planId, service: { providerId: provider?.id } } });
+    const plan = await this.db.pricingPlan.findFirst({ where: { id: planId, service: { provider: { OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] } } } });
     if (!plan) throw new DomainError('Plan not found.', 404);
     const record = await this.db.pricingPlan.update({ where: { id: planId }, data: {
       ...(input.name !== undefined ? { name: input.name } : {}), ...(input.priceNGN !== undefined ? { priceNGN: input.priceNGN } : {}),
@@ -356,8 +423,9 @@ export class PrismaStore implements Store {
     return planFromRecord(record);
   }
   async listRequests(user: User): Promise<ConnectionRequest[]> {
-    if (user.role === 'provider' && !user.providerId) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
+    if (user.role === 'provider' && providerIds.length === 0) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
     const records = await this.db.connectionRequest.findMany({ where, include: requestInclude, orderBy: { createdAt: 'desc' } });
     return records.map(requestFromRecord);
   }
@@ -386,7 +454,7 @@ export class PrismaStore implements Store {
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: requestInclude });
     if (!record) throw new DomainError('Request not found.', 404);
     const request = requestFromRecord(record);
-    if (actor.role === 'provider' && request.providerId !== actor.providerId) throw new DomainError('You cannot manage this provider request.', 403);
+    if (actor.role === 'provider' && !(actor.providerIds?.length ? actor.providerIds : [actor.providerId]).includes(request.providerId)) throw new DomainError('You cannot manage this provider request.', 403);
     if (actor.role === 'consumer' && request.consumerId !== actor.id) throw new DomainError('You cannot manage this request.', 403);
     const allowed: Record<RequestStatus, RequestStatus[]> = { Pending: ['Accepted', 'Rejected', 'Cancelled'], Accepted: ['Active', 'Rejected', 'Cancelled', 'Completed'], Rejected: [], Active: ['Completed', 'Cancelled'], Completed: [], Cancelled: [] };
     if (!allowed[request.status].includes(status)) throw new DomainError(`Cannot change request from ${request.status} to ${status}.`, 409);
@@ -398,8 +466,9 @@ export class PrismaStore implements Store {
     return (await this.listRequests(actor)).find((item) => item.id === requestId) ?? { ...request, status };
   }
   async listSubscriptions(user: User): Promise<Subscription[]> {
-    if (user.role === 'provider' && !user.providerId) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
+    if (user.role === 'provider' && providerIds.length === 0) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
     const records = await this.db.subscription.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, plan: true }, orderBy: { startedAt: 'desc' } });
     return records.map((record: any) => ({ id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status: record.status === 'ACTIVE' ? 'Active' : record.status === 'PAUSED' ? 'Paused' : 'Ended', startedAt: iso(record.startedAt) }));
   }
@@ -411,7 +480,7 @@ export class PrismaStore implements Store {
       if (status !== 'Ended') throw new DomainError('Consumers can end their own subscriptions.', 403);
       await this.db.connectionRequest.updateMany({ where: { id: existing.requestId, status: { in: ['ACCEPTED', 'ACTIVE'] } }, data: { status: 'CANCELLED', updatedAt: new Date() } });
     } else {
-      if (actor.role === 'provider' && existing.providerId !== actor.providerId) throw new DomainError('You cannot manage this subscription.', 403);
+      if (actor.role === 'provider' && !(actor.providerIds?.length ? actor.providerIds : [actor.providerId]).includes(existing.providerId)) throw new DomainError('You cannot manage this subscription.', 403);
       if (!['provider', 'admin'].includes(actor.role)) throw new DomainError('Only consumers, providers or administrators can manage subscriptions.', 403);
     }
     const dbStatus = status === 'Active' ? 'ACTIVE' : status === 'Paused' ? 'PAUSED' : 'ENDED';
@@ -421,8 +490,9 @@ export class PrismaStore implements Store {
     return { id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status, startedAt: iso(record.startedAt) };
   }
   async listPayments(user: User): Promise<Payment[]> {
-    if (user.role === 'provider' && !user.providerId) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: user.providerId } : {};
+    const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
+    if (user.role === 'provider' && providerIds.length === 0) return [];
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
     const records = await this.db.payment.findMany({ where, include: paymentInclude, orderBy: { createdAt: 'desc' } });
     return records.map(paymentFromRecord);
   }

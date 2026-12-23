@@ -1,5 +1,7 @@
 # PowerCircle Hackathon Stellar Testnet Demonstration
 
+> **Historical snapshot:** This report describes the earlier per-provider wallet/evidence design and is superseded by the shared-provider-account and consumer-owned wallet implementation. Do not use its prior migration, provider-wallet, or rollout instructions; see [the deployment runbook](DEPLOYMENT.md) and [architecture](ARCHITECTURE.md) for current behavior.
+
 **Execution date:** 2026-12-21 (UTC)  
 **Scope:** Stellar Testnet demonstration only. Testnet XLM has no naira denomination or real monetary value.  
 **Status:** **Backend Soroban adapter implemented with offline mocked tests; contract compilation and live Testnet execution remain blocked.** No deployment, wallet activity, transaction hash, or successful contract test is claimed. The current frontend uses `@stellar/varial-sdk`; no live VARIAL Testnet wallet session or payment has been verified.

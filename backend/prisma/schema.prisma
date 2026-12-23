@@ -95,8 +95,10 @@ model User {
   createdAt         DateTime           @default(now())
   consumerProfile   ConsumerProfile?
   providerProfile   ProviderProfile?
+  providerAccount  ProviderAccount?
   verificationReviews VerificationRecord[] @relation("Reviewer")
   auditLogs         AuditLog[]
+  consumerWallets  ConsumerWallet[]
 }
 
 model ConsumerProfile {
@@ -110,6 +112,26 @@ model ConsumerProfile {
   payments  Payment[]
 }
 
+/** User-owned wallet connections; public keys only, never secret keys. */
+model ConsumerWallet {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publicKey   String
+  network     String   @default("testnet")
+  adapter     String?
+  connected   Boolean  @default(true)
+  verifiedAt  DateTime?
+  challengeNonce String? @unique
+  challengeXdr String?
+  challengeExpiresAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, network, publicKey])
+  @@index([userId, connected])
+}
+
 model RolePermission {
   id         String     @id @default(cuid())
   role       Role
@@ -118,10 +140,27 @@ model RolePermission {
   @@unique([role, permission])
 }
 
+model ProviderAccount {
+  id                 String   @id @default(cuid())
+  ownerEmail         String   @unique
+  ownerUserId        String?  @unique
+  owner              User?    @relation(fields: [ownerUserId], references: [id], onDelete: SetNull)
+  name               String
+  receivingPublicKey String
+  network            String   @default("testnet")
+  profiles           ProviderProfile[]
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([network, receivingPublicKey])
+}
+
 model ProviderProfile {
   id              String              @id @default(cuid())
-  userId          String              @unique
-  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId          String?             @unique
+  user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  providerAccountId String?
+  providerAccount ProviderAccount?    @relation(fields: [providerAccountId], references: [id], onDelete: Restrict)
   name            String
   description     String
   category        ProviderCategory
@@ -130,9 +169,9 @@ model ProviderProfile {
   residential     Boolean             @default(true)
   commercial      Boolean             @default(true)
   available       Boolean             @default(true)
+  /** Legacy per-listing wallet fields retained for old rows; shared demo destination lives on ProviderAccount. */
   stellarPublicKey String?
   stellarNetwork  String              @default("testnet")
-  /** Public-key format/network validation only; not ownership verification. */
   stellarWalletVerified Boolean       @default(false)
   stellarWalletCheckedAt DateTime?
   headquartersState String?
@@ -152,6 +191,8 @@ model ProviderProfile {
   verificationRecords VerificationRecord[]
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
+
+  @@index([providerAccountId])
 }
 
 model ProviderServiceArea {

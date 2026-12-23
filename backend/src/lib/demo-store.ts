@@ -13,7 +13,7 @@ import {
 import { formatStellarUnits } from './xlm.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
-  Provider, ProviderFilters, ProviderInput, ProviderProjectEvidence, ProviderProjectEvidenceInput, RequestStatus, Review, Service, ServiceInput,
+  ConsumerWalletConnection, Provider, ProviderFilters, ProviderInput, ProviderProjectEvidence, ProviderProjectEvidenceInput, RequestStatus, Review, Service, ServiceInput,
   Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
   SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
@@ -57,6 +57,7 @@ export class DemoStore implements Store {
   private complaints: Complaint[] = [];
   private verificationRecords: VerificationRecord[] = [];
   private audits: AuditEntry[] = [];
+  private consumerWallets = new Map<string, ConsumerWalletConnection & { userId: string; challengeNonce?: string; challengeXdr?: string; challengeExpiresAt?: Date }>();
 
   constructor() {
     this.seed();
@@ -116,6 +117,38 @@ export class DemoStore implements Store {
     this.users.set(userId, user);
     await this.addAudit(undefined, 'account.registered', `${input.role} account ${user.email}`);
     return publicUser(user);
+  }
+  async createProviderOwner(): Promise<User> {
+    throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
+  }
+  async listProviderListings(userId: string): Promise<Provider[]> {
+    return clone([...this.providers.values()].filter((provider) => provider.userId === userId));
+  }
+  async beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void> {
+    const existing = [...this.consumerWallets.values()].find((wallet) => wallet.userId === input.userId && wallet.publicKey === input.publicKey);
+    const id = existing?.id ?? `wallet-${randomUUID()}`;
+    this.consumerWallets.set(id, { id, userId: input.userId, publicKey: input.publicKey, network: 'testnet', adapter: input.adapter, connected: false, createdAt: existing?.createdAt ?? now(), challengeNonce: input.challengeNonce, challengeXdr: input.challengeXdr, challengeExpiresAt: input.expiresAt });
+  }
+  async findConsumerWalletChallenge(userId: string, publicKey: string) {
+    const wallet = [...this.consumerWallets.values()].find((item) => item.userId === userId && item.publicKey === publicKey && item.challengeNonce && item.challengeXdr && item.challengeExpiresAt);
+    return wallet ? { id: wallet.id, challengeNonce: wallet.challengeNonce!, challengeXdr: wallet.challengeXdr!, challengeExpiresAt: wallet.challengeExpiresAt! } : undefined;
+  }
+  async completeConsumerWalletLink(input: { userId: string; publicKey: string; challengeNonce: string }): Promise<ConsumerWalletConnection> {
+    const wallet = [...this.consumerWallets.values()].find((item) => item.userId === input.userId && item.publicKey === input.publicKey && item.challengeNonce === input.challengeNonce && item.challengeExpiresAt && item.challengeExpiresAt > new Date());
+    if (!wallet) throw new DomainError('Wallet challenge expired or has already been used. Request a new connection challenge.', 409);
+    for (const other of this.consumerWallets.values()) if (other.userId === input.userId) other.connected = false;
+    wallet.connected = true; wallet.verifiedAt = now(); delete wallet.challengeNonce; delete wallet.challengeXdr; delete wallet.challengeExpiresAt;
+    return { id: wallet.id, publicKey: wallet.publicKey, network: 'testnet', adapter: wallet.adapter, connected: true, verifiedAt: wallet.verifiedAt, createdAt: wallet.createdAt };
+  }
+  async listConsumerWallets(userId: string): Promise<ConsumerWalletConnection[]> {
+    return clone([...this.consumerWallets.values()].filter((wallet) => wallet.userId === userId).map(({ challengeNonce: _nonce, challengeXdr: _xdr, challengeExpiresAt: _expiry, userId: _userId, ...wallet }) => wallet));
+  }
+  async disconnectConsumerWallet(userId: string, walletId: string): Promise<ConsumerWalletConnection> {
+    const wallet = this.consumerWallets.get(walletId);
+    if (!wallet || wallet.userId !== userId) throw new DomainError('Wallet not found.', 404);
+    wallet.connected = false; delete wallet.challengeNonce; delete wallet.challengeXdr; delete wallet.challengeExpiresAt;
+    const { challengeNonce: _nonce, challengeXdr: _xdr, challengeExpiresAt: _expiry, userId: _userId, ...safe } = wallet;
+    return clone(safe);
   }
   async updateUserLocation(userId: string, state: string, city: string): Promise<User> {
     const user = this.users.get(userId);

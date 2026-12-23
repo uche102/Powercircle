@@ -49,6 +49,18 @@ export interface User {
   state?: string;
   city?: string;
   providerId?: string;
+  /** All marketplace listings owned by a shared provider account. */
+  providerIds?: string[];
+  createdAt: string;
+}
+
+export interface ConsumerWalletConnection {
+  id: string;
+  publicKey: string;
+  network: 'testnet';
+  adapter?: string;
+  connected: boolean;
+  verifiedAt?: string;
   createdAt: string;
 }
 export interface AuthUser extends User { passwordHash: string; }
@@ -131,6 +143,8 @@ export interface Provider {
   demo: boolean;
   /** Platform-owned Testnet demonstration; not a real-company partnership. */
   testnetDemo?: boolean;
+  /** True when this listing uses the single platform-owned shared demo receiver. */
+  sharedAccount?: boolean;
 }
 export interface ConnectionRequest {
   id: string;
@@ -310,13 +324,20 @@ export interface Store {
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
   findUserById(id: string): Promise<User | undefined>;
   createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User>;
+  createProviderOwner(input: { name: string; passwordHash: string }): Promise<User>;
+  listProviderListings(userId: string): Promise<Provider[]>;
+  beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void>;
+  findConsumerWalletChallenge(userId: string, publicKey: string): Promise<{ id: string; challengeNonce: string; challengeXdr: string; challengeExpiresAt: Date } | undefined>;
+  completeConsumerWalletLink(input: { userId: string; publicKey: string; challengeNonce: string }): Promise<ConsumerWalletConnection>;
+  listConsumerWallets(userId: string): Promise<ConsumerWalletConnection[]>;
+  disconnectConsumerWallet(userId: string, walletId: string): Promise<ConsumerWalletConnection>;
   updateUserLocation(userId: string, state: string, city: string): Promise<User>;
   listProviders(filters?: ProviderFilters): Promise<Provider[]>;
   getProvider(id: string): Promise<Provider | undefined>;
-  getProviderByUser(userId: string): Promise<Provider | undefined>;
-  updateProvider(userId: string, input: ProviderInput): Promise<Provider>;
+  getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined>;
+  updateProvider(userId: string, input: ProviderInput, providerId?: string): Promise<Provider>;
   updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider>;
-  createService(userId: string, input: ServiceInput): Promise<Service>;
+  createService(userId: string, input: ServiceInput, providerId?: string): Promise<Service>;
   updateService(userId: string, serviceId: string, input: Partial<ServiceInput>): Promise<Service>;
   createPlan(userId: string, serviceId: string, input: PlanInput): Promise<Plan>;
   updatePlan(userId: string, planId: string, input: Partial<PlanInput>): Promise<Plan>;

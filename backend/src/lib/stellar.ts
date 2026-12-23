@@ -1,6 +1,6 @@
 import { TextDecoder } from 'node:util';
 import {
-  Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder,
+  Account, Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder,
   type Transaction,
 } from '@stellar/stellar-sdk';
 import type { Payment } from '../types.js';
@@ -44,6 +44,51 @@ export function testnetDemoDestination(): string {
 
 export function isValidStellarAddress(address: string) {
   try { Keypair.fromPublicKey(address); return true; } catch { return false; }
+}
+
+const walletChallengeOperation = 'powercircle-wallet-link';
+
+/** Build an unsigned, non-submitted Testnet envelope that proves control of an account. */
+export function prepareWalletOwnershipChallenge(publicKey: string, nonce: string): string {
+  validateAddress(publicKey, 'Consumer address');
+  if (!/^[a-f0-9]{64}$/.test(nonce)) throw new DomainError('Wallet challenge nonce is invalid.', 400);
+  const transaction = new TransactionBuilder(new Account(publicKey, '0'), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+    .addOperation(Operation.manageData({ name: walletChallengeOperation, value: nonce }))
+    .setTimeout(300)
+    .build();
+  return transaction.toXDR();
+}
+
+/** Verifies the exact prepared challenge envelope and an Ed25519 signature by its claimed source wallet. */
+export function verifyWalletOwnershipChallenge(publicKey: string, nonce: string, unsignedXdr: string, signedXdr: string): void {
+  validateAddress(publicKey, 'Consumer address');
+  let unsigned: Transaction;
+  let signed: Transaction;
+  try {
+    const decodedUnsigned = TransactionBuilder.fromXDR(unsignedXdr, Networks.TESTNET);
+    const decodedSigned = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
+    if (!('source' in decodedUnsigned) || !('source' in decodedSigned)) throw new Error('fee bump');
+    unsigned = decodedUnsigned;
+    signed = decodedSigned;
+  } catch {
+    throw new DomainError('The wallet ownership signature is not a valid Stellar Testnet transaction.', 400);
+  }
+  if (unsigned.source !== publicKey || signed.source !== publicKey || signed.signatures.length === 0
+    || unsigned.operations.length !== 1 || signed.operations.length !== 1
+    || stellarTransactionHash(unsigned) !== stellarTransactionHash(signed)) {
+    throw new DomainError('The signed wallet challenge does not match the account or prepared envelope.', 400);
+  }
+  const operation = signed.operations[0];
+  if (!operation || operation.type !== 'manageData' || operation.name !== walletChallengeOperation
+    || Buffer.from(operation.value ?? []).toString('utf8') !== nonce) {
+    throw new DomainError('The signed wallet challenge payload does not match.', 400);
+  }
+  const keypair = Keypair.fromPublicKey(publicKey);
+  const hash = signed.hash();
+  const validSignature = signed.signatures.some((decorated) => {
+    try { return keypair.verify(hash, decorated.signature.toBytes()); } catch { return false; }
+  });
+  if (!validSignature) throw new DomainError('The wallet signature does not prove control of the supplied public address.', 403);
 }
 
 function validateAddress(address: string, label: string) {

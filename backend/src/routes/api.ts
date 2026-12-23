@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
@@ -7,7 +8,7 @@ import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
   decodeAndValidateStellarPayment, isValidStellarAddress, prepareStellarPayment, reconcileStellarPayment,
   stellarConfig, stellarTransactionAmount, stellarTransactionFeeStroops, stellarTransactionHash, submitAndVerifyStellarPayment, testnetDemoDestination,
-  type StellarPaymentOutcome,
+  prepareWalletOwnershipChallenge, verifyWalletOwnershipChallenge, type StellarPaymentOutcome,
 } from '../lib/stellar.js';
 import {
   assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches, quotePayload,
@@ -24,10 +25,15 @@ import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, providerWalletSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
-  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema, parse,
+  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
+  providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, parse,
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
+const selectedProviderId = (req: Request) => {
+  const value = req.headers['x-provider-listing'];
+  return typeof value === 'string' && value.length <= 160 ? value : undefined;
+};
 const explorerUrl = (txHash: string) => `https://stellar.expert/explorer/testnet/tx/${txHash}`;
 const containsDemoProviders = (providers: Provider[]) => providers.some((provider) => provider.demo);
 const providerPayload = (provider: Provider): Provider => {
@@ -232,8 +238,24 @@ export function createApiRouter(store: Store): Router {
     res.json({ provider: providerPayload(provider), reviews, demo: store.mode === 'demo' || provider.demo });
   }));
 
+  router.post('/auth/provider-owner/setup', asyncHandler(async (req, res) => {
+    if (store.mode !== 'postgres') throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
+    const input = parse(providerOwnerSetupSchema, req.body);
+    const expected = process.env.PROVIDER_OWNER_SETUP_TOKEN ?? '';
+    const supplied = input.setupToken;
+    if (expected.length < 32 || Buffer.byteLength(expected) !== Buffer.byteLength(supplied)
+      || !timingSafeEqual(Buffer.from(expected), Buffer.from(supplied))) {
+      throw new DomainError('Provider-owner setup token is invalid or not configured.', 403);
+    }
+    const passwordHash = await hashPassword(input.password);
+    const user = await store.createProviderOwner({ name: input.name, passwordHash });
+    res.status(201).json({ user, token: signSession(user) });
+  }));
   router.post('/auth/register', asyncHandler(async (req, res) => {
     const input = parse(registerSchema, req.body);
+    if (input.email.trim().toLowerCase() === 'nwakoruche192@gmail.com') {
+      throw new DomainError('Use the protected shared provider-owner setup flow for this account.', 409);
+    }
     const passwordHash = await hashPassword(input.password);
     const user = await store.createUser({ name: input.name, email: input.email, passwordHash, role: input.role, state: input.state, city: input.city, provider: input.provider });
     res.status(201).json({ user, token: signSession(user) });
@@ -257,6 +279,32 @@ export function createApiRouter(store: Store): Router {
   }));
 
   authRouter.get('/auth/me', (req, res) => res.json({ user: userOf(req) }));
+  authRouter.get('/wallets', requireRole('consumer'), asyncHandler(async (req, res) => {
+    res.json({ wallets: await store.listConsumerWallets(userOf(req).id) });
+  }));
+  authRouter.post('/wallets/challenge', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const input = parse(consumerWalletChallengeSchema, req.body);
+    if (!stellarConfig.enabled) throw new DomainError('Wallet ownership challenges require Stellar Testnet configuration.', 503);
+    const nonce = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const unsignedXdr = prepareWalletOwnershipChallenge(input.publicKey, nonce);
+    await store.beginConsumerWalletLink({ userId: userOf(req).id, publicKey: input.publicKey, adapter: input.adapter, challengeNonce: nonce, challengeXdr: unsignedXdr, expiresAt });
+    res.json({ publicKey: input.publicKey, network: 'testnet', unsignedXdr, expiresAt: expiresAt.toISOString() });
+  }));
+  authRouter.post('/wallets/verify', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const input = parse(consumerWalletProofSchema, req.body);
+    const challenge = await store.findConsumerWalletChallenge(userOf(req).id, input.publicKey);
+    if (!challenge) throw new DomainError('No active wallet challenge exists. Start wallet connection again.', 409);
+    verifyWalletOwnershipChallenge(input.publicKey, challenge.challengeNonce, challenge.challengeXdr, input.signedXdr);
+    const wallet = await store.completeConsumerWalletLink({ userId: userOf(req).id, publicKey: input.publicKey, challengeNonce: challenge.challengeNonce });
+    res.json({ wallet });
+  }));
+  authRouter.delete('/wallets/:walletId', requireRole('consumer'), asyncHandler(async (req, res) => {
+    res.json({ wallet: await store.disconnectConsumerWallet(userOf(req).id, req.params.walletId) });
+  }));
+  authRouter.get('/provider/listings', requireRole('provider'), asyncHandler(async (req, res) => {
+    res.json({ providers: await store.listProviderListings(userOf(req).id) });
+  }));
   authRouter.patch('/account/location', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(locationSchema, req.body);
     res.json({ user: await store.updateUserLocation(userOf(req).id, input.state, input.city) });
@@ -265,7 +313,7 @@ export function createApiRouter(store: Store): Router {
     const user = userOf(req);
     if (user.role === 'admin') return res.json(await adminOverview(store, user));
     const [requests, subscriptions, payments] = await Promise.all([store.listRequests(user), store.listSubscriptions(user), store.listPayments(user)]);
-    const provider = user.role === 'provider' ? await store.getProviderByUser(user.id) : undefined;
+    const provider = user.role === 'provider' ? await store.getProviderByUser(user.id, selectedProviderId(req)) : undefined;
     res.json({ user, provider, requests, subscriptions, payments, stats: { requests: requests.length, activeRequests: requests.filter((request) => ['Accepted', 'Active'].includes(request.status)).length, subscriptions: subscriptions.filter((item) => item.status === 'Active').length, payments: payments.length } });
   }));
 
@@ -659,30 +707,30 @@ export function createApiRouter(store: Store): Router {
   }));
 
   authRouter.get('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
-    const provider = await store.getProviderByUser(userOf(req).id);
+    const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
     if (!provider) throw new DomainError('Provider profile not found.', 404);
     res.json({ provider: providerPayload(provider) });
   }));
   authRouter.patch('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerInputSchema, req.body);
-    const provider = await store.updateProvider(userOf(req).id, input);
+    const provider = await store.updateProvider(userOf(req).id, input, selectedProviderId(req));
     res.json({ provider: providerPayload(provider) });
   }));
   authRouter.patch('/provider/me/wallet', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerWalletSchema, req.body);
     const provider = await store.updateProviderWallet({
-      userId: userOf(req).id, actor: userOf(req), stellarPublicKey: input.stellarPublicKey, stellarNetwork: input.stellarNetwork,
+      userId: userOf(req).id, providerId: selectedProviderId(req), actor: userOf(req), stellarPublicKey: input.stellarPublicKey, stellarNetwork: input.stellarNetwork,
     });
     res.json({ provider: providerPayload(provider) });
   }));
   authRouter.get('/provider/me/verification', requireRole('provider'), asyncHandler(async (req, res) => {
-    const provider = await store.getProviderByUser(userOf(req).id);
+    const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
     if (!provider) throw new DomainError('Provider profile not found.', 404);
     res.json({ records: await store.listVerificationRecords(provider.id) });
   }));
   authRouter.post('/provider/services', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(serviceInputSchema, req.body);
-    res.status(201).json({ service: await store.createService(userOf(req).id, input) });
+    res.status(201).json({ service: await store.createService(userOf(req).id, input, selectedProviderId(req)) });
   }));
   authRouter.patch('/provider/services/:serviceId', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(serviceInputSchema.partial(), req.body);

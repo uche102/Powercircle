@@ -1,5 +1,7 @@
 # Real-company provider replacement
 
+> **Historical snapshot:** This report documents the earlier per-provider-wallet database state and prior production inspection. The shared `ProviderAccount`/consumer-wallet schema and current safe migration boundaries are described in [the current deployment runbook](DEPLOYMENT.md) and [architecture](ARCHITECTURE.md). No instruction below authorizes a production change.
+
 Date: 2026-12-21
 Target: Supabase project `ngvkliswentffqgngtxr` only
 Scope: the six provider profiles that previously used the fictional `demo-provider-*` listing IDs.
