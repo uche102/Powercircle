@@ -92,7 +92,7 @@ describe('VARIAL wallet lifecycle', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     await render(<VarialWalletProvider sdk={fake.sdk}><WalletConnectButton showAddress /></VarialWalletProvider>);
 
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     expect(container.textContent).toContain(ADDRESS_A);
     expect(FakeWatcher.instances).toHaveLength(1);
 
@@ -112,21 +112,21 @@ describe('VARIAL wallet lifecycle', () => {
 
     await click(button('Disconnect'));
     expect(fake.disconnectMock).toHaveBeenCalledOnce();
-    expect(button('Connect VARIAL Wallet')).toBeTruthy();
+    expect(button('Connect Wallet')).toBeTruthy();
     expect(container.textContent).not.toContain(ADDRESS_B);
 
     fake.switchTo(ADDRESS_C);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     expect(container.textContent).toContain(ADDRESS_C);
   });
 
   it('clears the connected state when VARIAL leaves Testnet', async () => {
     const fake = fakeSdk();
     await render(<VarialWalletProvider sdk={fake.sdk}><WalletConnectButton /></VarialWalletProvider>);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
 
     await act(async () => { FakeWatcher.instances[FakeWatcher.instances.length - 1]!.emit({ address: ADDRESS_A, network: 'PUBLIC', networkPassphrase: PUBLIC_PASSPHRASE }); });
-    expect(button('Connect VARIAL Wallet')).toBeTruthy();
+    expect(button('Connect Wallet')).toBeTruthy();
     expect(container.textContent).toContain('VARIAL must use Stellar Testnet');
   });
 
@@ -154,7 +154,7 @@ describe('VARIAL wallet lifecycle', () => {
       return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }));
     await render(<VarialWalletProvider adapter={adapter}><WalletConnectButton showAddress /></VarialWalletProvider>);
-    await click(button('Connect Freighter-compatible Wallet'));
+    await click(button('Connect Wallet'));
     expect(adapter.signTransaction).toHaveBeenCalledWith('server-issued-unsigned-xdr', { address: ADDRESS_A, networkPassphrase: TESTNET_PASSPHRASE });
     expect(calls.find((call) => call.path.endsWith('/wallets/challenge'))?.body).toEqual({ publicKey: ADDRESS_A, network: 'testnet', adapter: 'Freighter-compatible' });
     expect(calls.find((call) => call.path.endsWith('/wallets/verify'))?.body).toEqual({ publicKey: ADDRESS_A, signedXdr });

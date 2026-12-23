@@ -129,7 +129,7 @@ async function renderPanel(onRefresh = vi.fn()) {
 
 async function connectAndPrepare() {
   await renderPanel();
-  await click(button('Connect VARIAL Wallet'));
+  await click(button('Connect Wallet'));
   await click(button('Prepare Testnet payment'));
 }
 
@@ -145,11 +145,11 @@ describe('PaymentPanel wallet integration', () => {
     mocks.api.mockResolvedValue(prepared);
     await renderPanel();
 
-    expect(button('Connect VARIAL Wallet')).toBeTruthy();
+    expect(button('Connect Wallet')).toBeTruthy();
     expect(button('Prepare Testnet payment').disabled).toBe(true);
     expect(mocks.api).not.toHaveBeenCalled();
 
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     expect(container.textContent).toContain(ADDRESS);
     expect(container.textContent).toContain('Stellar Testnet');
     expect(mocks.api).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ describe('PaymentPanel wallet integration', () => {
       throw new Error(`Unexpected API path: ${path}`);
     });
     await render(<VarialWalletProvider><PaymentPanel provider={directProvider} onRefresh={vi.fn()} /></VarialWalletProvider>);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     await click(button('Get NGN quote & prepare Testnet payment'));
 
     const quoteCall = mocks.api.mock.calls.find(([path]) => path === '/payments/stellar/quote');
@@ -220,7 +220,7 @@ describe('PaymentPanel wallet integration', () => {
     });
     const onRefresh = vi.fn();
     await renderPanel(onRefresh);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     await click(button('Prepare Testnet payment'));
 
     expect(container.textContent).toContain('nothing has been signed or submitted yet');
@@ -266,7 +266,7 @@ describe('PaymentPanel wallet integration', () => {
       throw new Error(`Unexpected API path: ${path}`);
     });
     await renderPanel();
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     await click(button('Prepare Testnet payment'));
 
     expect(container.textContent).toContain('NGN plan quotation');
@@ -290,7 +290,7 @@ describe('PaymentPanel wallet integration', () => {
       throw new Error(`Unexpected API path: ${path}`);
     });
     await renderPanel();
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     await click(button('Prepare Testnet payment'));
     const dateNow = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(quotedQuote.expiresAt) + 1);
     try {

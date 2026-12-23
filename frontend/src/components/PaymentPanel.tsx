@@ -109,7 +109,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
   const preparePayment = async () => {
     if (!wallet) {
       setMessageKind('error');
-      setMessage('Connect VARIAL Wallet before preparing a Testnet payment.');
+      setMessage('Connect Wallet before preparing a Testnet payment.');
       return;
     }
     const selectedPlan = direct ? provider?.plans.find((plan) => plan.id === selectedPlanId) : undefined;
@@ -297,7 +297,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Shared Testnet demonstration destination</dt><dd className="break-all font-mono">PowerCircle-configured server destination; shown for review after quote preparation.</dd></div>
     </dl>}
     <section className="mt-4" aria-label="VARIAL wallet connection"><WalletConnectButton showAddress /></section>
-    {!wallet && <p className="mt-2 text-[11px] leading-4 text-amber-700">Connect VARIAL Wallet to enable preparation. The wallet must use Stellar Testnet.</p>}
+    {!wallet && <p className="mt-2 text-[11px] leading-4 text-amber-700">Connect Wallet to enable preparation. The wallet must use Stellar Testnet.</p>}
 
     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
       {!direct && !testnetDemo && <button className="btn-ghost !py-2" disabled={busy || walletConnecting || Boolean(prepared)} onClick={demoPayment}>Record demo payment</button>}
