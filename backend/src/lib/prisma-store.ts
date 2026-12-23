@@ -150,8 +150,12 @@ function providerFromRecord(record: any): Provider {
     serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities: [...cities] })), evidence, services, plans,
     requirements: [...new Set(services.flatMap((service) => service.requirements))], residential: record.residential,
     commercial: record.commercial, available: record.available, stellarPublicKey: record.stellarPublicKey ?? undefined,
-    stellarNetwork: record.stellarNetwork ?? undefined,
-    stellarWalletVerified: record.stellarWalletVerified ?? false,
+    // Legacy deployments have only stellarPublicKey. A non-empty valid key in
+    // that baseline column is treated as a Testnet address because the only
+    // authorized write path accepts Testnet and validates the public-key form.
+    // This does not prove wallet ownership or distinguish pre-existing values.
+    stellarNetwork: record.stellarNetwork ?? (record.stellarPublicKey && isValidStellarAddress(record.stellarPublicKey) ? 'testnet' : undefined),
+    stellarWalletVerified: record.stellarWalletVerified ?? Boolean(record.stellarPublicKey && isValidStellarAddress(record.stellarPublicKey)),
     stellarWalletCheckedAt: record.stellarWalletCheckedAt ? iso(record.stellarWalletCheckedAt) : undefined,
     headquartersState: record.headquartersState ?? undefined, headquartersCity: record.headquartersCity ?? undefined,
     headquartersAddress: record.headquartersAddress ?? undefined, headquartersSourceUrl: record.headquartersSourceUrl ?? undefined,
@@ -546,21 +550,41 @@ export class PrismaStore implements Store {
   }
   async updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider> {
     if (!['provider', 'admin'].includes(input.actor.role)) throw new DomainError('Only providers or administrators can manage receiving wallets.', 403);
-    const record = input.actor.role === 'provider'
-      ? await this.db.providerProfile.findFirst({
-        where: { ...(input.providerId ? { id: input.providerId } : {}), OR: [{ userId: input.actor.id }, { providerAccount: { ownerUserId: input.actor.id } }] },
-      })
-      : input.providerId ? await this.db.providerProfile.findUnique({ where: { id: input.providerId } })
+    let record: any;
+    if (input.actor.role === 'provider') {
+      try {
+        record = await this.db.providerProfile.findFirst({
+          where: { ...(input.providerId ? { id: input.providerId } : {}), OR: [{ userId: input.actor.id }, { providerAccount: { ownerUserId: input.actor.id } }] },
+        });
+      } catch (error) {
+        if (!isMissingAdditiveSchema(error)) throw error;
+        // In the pre-shared-account schema, providers may update only their
+        // directly linked profile. Never use the fallback to claim shared rows.
+        record = await this.db.providerProfile.findFirst({
+          where: { ...(input.providerId ? { id: input.providerId } : {}), userId: input.actor.id },
+        });
+      }
+    } else {
+      record = input.providerId ? await this.db.providerProfile.findUnique({ where: { id: input.providerId } })
         : await this.db.providerProfile.findUnique({ where: { userId: input.userId } });
+    }
     if (!record) throw new DomainError('Provider profile not found or not owned by this account.', 404);
-    if (record.providerAccountId) throw new DomainError('This listing uses the PowerCircle shared Testnet demonstration receiver; per-listing wallet changes are disabled.', 409);
+    if (record.providerAccountId || record.userId == null) throw new DomainError('This listing uses the PowerCircle shared Testnet demonstration receiver; per-listing wallet changes are disabled.', 409);
     const key = (input.stellarPublicKey ?? '').trim();
     if (key && !isValidStellarAddress(key)) throw new DomainError('Enter a valid Stellar public address.', 400);
     if (input.stellarNetwork && input.stellarNetwork !== 'testnet') throw new DomainError('Only Stellar Testnet receiving wallets are supported.', 400);
     const checkedAt = new Date();
-    await this.db.providerProfile.update({ where: { id: record.id }, data: {
-      stellarPublicKey: key || null, stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key), stellarWalletCheckedAt: key ? checkedAt : null,
-    } });
+    try {
+      await this.db.providerProfile.update({ where: { id: record.id }, data: {
+        stellarPublicKey: key || null, stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key), stellarWalletCheckedAt: key ? checkedAt : null,
+      } });
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      // stellarPublicKey is part of the baseline schema; the validation flags
+      // are additive. Persist the provider-entered Testnet address safely on
+      // older databases and derive the format/network state from that value.
+      await this.db.providerProfile.update({ where: { id: record.id }, data: { stellarPublicKey: key || null } });
+    }
     await this.addAudit(input.actor, 'provider.wallet_updated', `${record.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
     return (await this.getProvider(record.id))!;
   }
@@ -925,7 +949,7 @@ export class PrismaStore implements Store {
   async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset?: string; planId?: string; quote?: PaymentQuote }): Promise<Payment> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
     if (!input.quote) {
-      const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, select: { id: true, stellarPublicKey: true, stellarNetwork: true, stellarWalletVerified: true } });
+      const provider = await this.getProvider(input.providerId);
       if (!provider) throw new DomainError('Provider not found.', 404);
       if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
       const amount = normalizeStellarAmount(input.amountAsset ?? '');
@@ -936,10 +960,7 @@ export class PrismaStore implements Store {
         id: paymentId, requestId: null, planId: null, planName: null, paymentType: 'direct',
         consumerId: consumer.id, providerId: provider.id, amountNGN: null, asset: 'XLM', amountAsset: amount,
         status: 'PENDING', network: 'testnet', demo: false,
-        stellarSource: input.source, stellarDestination: providerTestnetDestination({
-          stellarPublicKey: provider.stellarPublicKey ?? undefined, stellarNetwork: provider.stellarNetwork ?? undefined,
-          stellarWalletVerified: provider.stellarWalletVerified,
-        }), stellarMemo: `PC-${paymentId}`,
+        stellarSource: input.source, stellarDestination: providerTestnetDestination(provider), stellarMemo: `PC-${paymentId}`,
       } });
       const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
       return paymentFromRecord(payment);
