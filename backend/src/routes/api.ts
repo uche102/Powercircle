@@ -7,7 +7,7 @@ import { assertConfirmedPlanPrice, assertProviderPaymentEligibility, paymentElig
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
   decodeAndValidateStellarPayment, isValidStellarAddress, prepareStellarPayment, reconcileStellarPayment,
-  stellarConfig, stellarTransactionAmount, stellarTransactionFeeStroops, stellarTransactionHash, submitAndVerifyStellarPayment, testnetDemoDestination,
+  stellarConfig, stellarTransactionAmount, stellarTransactionFeeStroops, stellarTransactionHash, submitAndVerifyStellarPayment, providerTestnetDestination,
   prepareWalletOwnershipChallenge, verifyWalletOwnershipChallenge, type StellarPaymentOutcome,
 } from '../lib/stellar.js';
 import {
@@ -85,8 +85,9 @@ export function createApiRouter(store: Store): Router {
   const assertDirectDestinationCurrent = async (payment: Payment) => {
     if (payment.paymentType !== 'direct') return;
     const provider = await store.getProvider(payment.providerId);
-    if (!provider || payment.stellarDestination !== testnetDemoDestination()) {
-      throw new DomainError('The shared Testnet demonstration destination is invalid. Prepare a new payment.', 409);
+    const expectedDestination = provider ? providerTestnetDestination(provider) : undefined;
+    if (!provider || payment.stellarDestination !== expectedDestination) {
+      throw new DomainError('The Testnet destination configured for this provider listing changed. Prepare a new payment.', 409);
     }
   };
   const assertQuoteContext = async (
@@ -114,8 +115,8 @@ export function createApiRouter(store: Store): Router {
     const provider = await store.getProvider(quote.providerId);
     if (!provider) throw new DomainError('Provider not found.', 404);
     assertProviderPaymentEligibility(provider, direct, true);
-    if (quote.destination !== testnetDemoDestination()) {
-      throw new DomainError('The shared Testnet demonstration destination changed or is invalid. Request a new quote.', 409);
+    if (quote.destination !== providerTestnetDestination(provider)) {
+      throw new DomainError('The provider Testnet destination changed or is invalid. Request a new quote.', 409);
     }
     const plan = provider.plans.find((item) => item.id === quote.planId);
     if (!plan || !provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) {
@@ -252,11 +253,21 @@ export function createApiRouter(store: Store): Router {
     const user = await store.createProviderOwner({ name: input.name, passwordHash });
     res.status(201).json({ user, token: signSession(user) });
   }));
-  // Browsers navigate with GET; make the public signup endpoint self-explanatory
-  // instead of letting the protected fallback report "Sign in required".
+  // The API endpoint accepts POSTs, but a person who opens it in a browser
+  // should land on the actual public registration page, not a JSON/middleware error.
   router.get('/auth/register', (_req, res) => {
-    res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Provider and consumer signup is public. Submit the registration form with POST /api/auth/register; no existing account is required.' });
+    const configuredOrigin = process.env.CORS_ORIGIN?.split(',').map((value) => value.trim()).find(Boolean);
+    let registrationUrl = 'https://powercircle.vercel.app/register';
+    if (configuredOrigin) {
+      try {
+        const origin = new URL(configuredOrigin);
+        if (origin.protocol === 'https:' || origin.protocol === 'http:') {
+          origin.pathname = '/register'; origin.search = ''; origin.hash = '';
+          registrationUrl = origin.toString();
+        }
+      } catch { /* Keep the known public web signup as a safe fallback. */ }
+    }
+    res.redirect(302, registrationUrl);
   });
   router.post('/auth/register', asyncHandler(async (req, res) => {
     const input = parse(registerSchema, req.body);
@@ -389,21 +400,38 @@ export function createApiRouter(store: Store): Router {
     if (direct) {
       directProvider = await store.getProvider(providerId!);
       if (!directProvider) throw new DomainError('Provider not found.', 404);
-      assertProviderPaymentEligibility(directProvider, true, true);
-      quote = await store.findStellarQuote(input.quoteId!);
-      if (!quote) throw new DomainError('Quote not found. Request a new quotation.', 404);
-      await assertQuoteContext(user, quote, undefined, input.source, providerId, input.planId);
-      assertQuoteNotExpired(quote);
-      assertBrowserAmountMatches(quote.amountXlm);
-      payment = ownedPayments.find((item) => item.stellarQuoteId === quote!.quoteId);
-      if (input.paymentId && payment?.id !== input.paymentId) throw new DomainError('The payment does not match this quote.', 409);
-      if (!payment) {
-        payment = await store.createDirectStellarPayment({
-          consumer: user, providerId: providerId!, planId: input.planId!, source: input.source, amountAsset: input.amountAsset, quote,
-        });
+      if (input.planId) {
+        assertProviderPaymentEligibility(directProvider, true, true);
+        quote = await store.findStellarQuote(input.quoteId!);
+        if (!quote) throw new DomainError('Quote not found. Request a new quotation.', 404);
+        await assertQuoteContext(user, quote, undefined, input.source, providerId, input.planId);
+        assertQuoteNotExpired(quote);
+        assertBrowserAmountMatches(quote.amountXlm);
+        payment = ownedPayments.find((item) => item.stellarQuoteId === quote!.quoteId);
+        if (input.paymentId && payment?.id !== input.paymentId) throw new DomainError('The payment does not match this quote.', 409);
+        if (!payment) {
+          payment = await store.createDirectStellarPayment({
+            consumer: user, providerId: providerId!, planId: input.planId, source: input.source, amountAsset: input.amountAsset, quote,
+          });
+        }
+        await assertPaymentQuote(user, payment, quote.quoteId);
+        assertBrowserAmountMatches(payment.amountAsset);
+      } else {
+        const amount = normalizeStellarAmount(input.amountAsset!);
+        payment = input.paymentId
+          ? ownedPayments.find((item) => item.id === input.paymentId)
+          : ownedPayments.find((item) => item.paymentType === 'direct' && !item.planId && !item.stellarQuoteId
+            && item.providerId === providerId && item.stellarSource === input.source && item.amountAsset === amount && item.status === 'Pending' && !item.stellarTxHash);
+        if (input.paymentId && (!payment || payment.paymentType !== 'direct' || payment.providerId !== providerId
+          || payment.planId || payment.stellarQuoteId || payment.stellarSource !== input.source || payment.amountAsset !== amount)) {
+          throw new DomainError('The prepared wallet transfer does not match this provider, amount, or consumer wallet.', 409);
+        }
+        if (!payment) {
+          payment = await store.createDirectStellarPayment({
+            consumer: user, providerId: providerId!, source: input.source, amountAsset: amount,
+          });
+        }
       }
-      await assertPaymentQuote(user, payment, quote.quoteId);
-      assertBrowserAmountMatches(payment.amountAsset);
     } else {
       if (input.quoteId) {
         quote = await store.findStellarQuote(input.quoteId);
@@ -437,8 +465,10 @@ export function createApiRouter(store: Store): Router {
     }
 
     if (!payment) throw new DomainError('Payment could not be prepared.', 409);
+    const routingProvider = direct ? await store.getProvider(providerId!) : undefined;
+    const expectedDestination = routingProvider ? providerTestnetDestination(routingProvider) : undefined;
     const routingMatches = direct
-      ? payment.paymentType === 'direct' && payment.providerId === providerId && payment.stellarDestination === quote?.destination
+      ? payment.paymentType === 'direct' && payment.providerId === providerId && payment.stellarDestination === expectedDestination
       : payment.paymentType !== 'direct' && payment.requestId === requestId;
     if (payment.demo || payment.status !== 'Pending' || payment.stellarTxHash || !routingMatches
       || payment.stellarSource !== input.source) {
@@ -483,9 +513,10 @@ export function createApiRouter(store: Store): Router {
       if (!existingSubmission && payment.paymentType === 'direct') {
         const provider = await store.getProvider(payment.providerId);
         if (!provider) throw new DomainError('Provider not found.', 404);
-        assertProviderPaymentEligibility(provider, true, true);
+        if (payment.planId) assertProviderPaymentEligibility(provider, true, true);
       }
-      const needsQuoteValidation = !existingSubmission || Boolean(payment.stellarQuoteId) || Boolean(input.quoteId);
+      const needsQuoteValidation = Boolean(payment.stellarQuoteId) || Boolean(input.quoteId)
+        || (!existingSubmission && payment.paymentType !== 'direct');
       if (needsQuoteValidation) {
         await assertPaymentQuote(userOf(req), payment, input.quoteId, !existingSubmission, !existingSubmission);
       }

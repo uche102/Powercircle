@@ -51,6 +51,40 @@ describe('PrismaStore authentication schema compatibility', () => {
     expect(idQuery.select.passwordHash).toBeUndefined();
     expect(idQuery.select.providerProfile).toEqual({ select: { id: true } });
   });
+
+  it('creates a provider account through baseline SQL if Prisma hits an unapplied additive migration', async () => {
+    const missingColumn = Object.assign(new Error('The column ProviderProfile.providerAccountId does not exist'), { code: 'P2022' });
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    const userFindUnique = vi.fn().mockResolvedValue(null);
+    const db: Record<string, any> = {
+      user: { findUnique: userFindUnique, create: vi.fn() },
+      $executeRaw: executeRaw,
+    };
+    db.$transaction = vi.fn()
+      .mockRejectedValueOnce(missingColumn)
+      .mockImplementationOnce((callback: (tx: typeof db) => unknown) => callback(db));
+    const store = new PrismaStore(db);
+    const provider: ProviderInput = {
+      name: 'New Provider Ltd', description: 'Provider signup compatibility test.', category: 'Solar',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+      available: true, regulatoryNote: 'Pending platform review; no licence is claimed.',
+    };
+
+    const created = await store.createUser({
+      name: 'Provider Owner', email: 'provider@example.test', passwordHash: 'scrypt:hashed', role: 'provider', provider,
+    });
+
+    expect(created).toMatchObject({ email: 'provider@example.test', role: 'provider', providerIds: [created.providerId] });
+    expect(executeRaw).toHaveBeenCalledTimes(5);
+    expect(executeRaw.mock.calls.map(([template]) => String(template.join('')))).toEqual(expect.arrayContaining([
+      expect.stringContaining('INSERT INTO "User"'),
+      expect.stringContaining('INSERT INTO "ProviderProfile"'),
+      expect.stringContaining('INSERT INTO "ProviderServiceArea"'),
+      expect.stringContaining('INSERT INTO "VerificationRecord"'),
+      expect.stringContaining('INSERT INTO "AuditLog"'),
+    ]));
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('PrismaStore shared provider-account queries', () => {

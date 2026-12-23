@@ -160,7 +160,7 @@ describe('PowerCircle marketplace rules', () => {
     const source = Keypair.random().publicKey();
     const quote = await store.createStellarQuote({ consumer: await consumer(store), providerId: demo.id, planId: TESTNET_DEMO_PLAN_ID, source });
     const payment = await store.createDirectStellarPayment({ consumer: await consumer(store), providerId: demo.id, planId: TESTNET_DEMO_PLAN_ID, source, quote });
-    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
+    expect(payment.stellarDestination).toBe(destination);
     expect(payment.providerTestnetDemo).toBe(true);
     expect(payment.paymentType).toBe('direct');
     expect(payment.planId).toBe(TESTNET_DEMO_PLAN_ID);
@@ -181,11 +181,11 @@ describe('PowerCircle marketplace rules', () => {
     expect(payment.amountNGN).toBe(plan.priceNGN);
     expect(payment.amountAsset).toBe(quote.amountXlm);
     expect(payment.stellarSource).toBe(source);
-    expect(payment.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
+    expect(payment.stellarDestination).toBe(destination);
     expect(payment.providerName).toBe(profile.name);
     expect(payment.providerCategory).toBe(profile.category);
     expect(payment.providerVerification).toBe(profile.verification);
-    expect((await store.listPayments(await consumer(store))).find((item) => item.id === payment.id)?.stellarDestination).toBe(TESTNET_DEMO_RECEIVER);
+    expect((await store.listPayments(await consumer(store))).find((item) => item.id === payment.id)?.stellarDestination).toBe(destination);
   });
 
   it('does not require provider wallets for shared-recipient quotes and still rejects malformed wallet updates', async () => {

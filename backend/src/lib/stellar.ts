@@ -3,7 +3,7 @@ import {
   Account, Asset, BASE_FEE, Horizon, Keypair, Memo, Networks, Operation, TransactionBuilder,
   type Transaction,
 } from '@stellar/stellar-sdk';
-import type { Payment } from '../types.js';
+import type { Payment, Provider } from '../types.js';
 import { DomainError } from './errors.js';
 import { assertQuoteMatchesPayment } from './quotes.js';
 import { formatStellarUnits, normalizeStellarAmount } from './xlm.js';
@@ -48,6 +48,15 @@ export function testnetDemoDestination(): string {
 
 export function isValidStellarAddress(address: string) {
   try { Keypair.fromPublicKey(address); return true; } catch { return false; }
+}
+
+/** Route direct listing transfers to its configured Testnet address; otherwise use the disclosed shared demo recipient. */
+export function providerTestnetDestination(provider: Pick<Provider, 'stellarPublicKey' | 'stellarNetwork' | 'stellarWalletVerified'>): string {
+  if (!provider.stellarPublicKey) return testnetDemoDestination();
+  if (!isValidStellarAddress(provider.stellarPublicKey) || provider.stellarNetwork !== 'testnet' || provider.stellarWalletVerified !== true) {
+    throw new DomainError('The provider Testnet receiving wallet is invalid or not validated. Ask the provider to update it before transferring.', 409);
+  }
+  return provider.stellarPublicKey;
 }
 
 const walletChallengeOperation = 'powercircle-wallet-link';
@@ -115,12 +124,14 @@ function validatePaymentRouting(payment: Payment) {
   const hasQuoteSnapshot = Boolean(payment.stellarQuoteId || payment.stellarQuoteCreatedAt || payment.stellarQuoteExpiresAt
     || payment.stellarQuotedXlm || payment.stellarNgNPerXlm);
   const legacyDirectSubmission = payment.paymentType === 'direct' && !payment.stellarQuoteId && Boolean(payment.stellarTxHash);
+  const unquotedWalletTransfer = payment.paymentType === 'direct' && !payment.requestId && !payment.planId
+    && !payment.planName && payment.amountNGN == null && !hasQuoteSnapshot;
   if (payment.paymentType === 'direct' && payment.requestId) {
     throw new DomainError('A direct payment cannot contain a connection request ID.', 409);
   }
-  if (payment.paymentType === 'direct' && !legacyDirectSubmission
+  if (payment.paymentType === 'direct' && !legacyDirectSubmission && !unquotedWalletTransfer
     && (!payment.planId || !payment.planName || payment.amountNGN == null || !hasQuoteSnapshot)) {
-    throw new DomainError('A new direct payment requires a plan and complete backend NGN quotation.', 409);
+    throw new DomainError('A plan-based direct payment requires a complete backend NGN quotation.', 409);
   }
   if (payment.paymentType !== 'direct' && !payment.requestId) {
     throw new DomainError('Request-linked payments require their original request ID.', 409);
@@ -145,8 +156,8 @@ function validHash(value: string) {
 
 export async function prepareStellarPayment(payment: Payment, horizon: Horizon.Server = server()) {
   validatePaymentRouting(payment);
-  if (payment.paymentType === 'direct' && !payment.stellarQuoteId) {
-    throw new DomainError('Prepare a direct payment from a backend NGN quotation.', 409);
+  if (payment.paymentType === 'direct' && payment.planId && !payment.stellarQuoteId) {
+    throw new DomainError('Prepare a plan-based direct payment from a backend NGN quotation.', 409);
   }
   if (payment.stellarQuoteId) {
     assertQuoteMatchesPayment(payment, { quoteId: payment.stellarQuoteId });

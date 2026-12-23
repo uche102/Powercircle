@@ -38,7 +38,7 @@ export function paymentEligibilitySummary(provider: PaymentProviderEligibility, 
     }
     return {
       eligible: true,
-      reason: 'Testnet demonstration only: PowerCircle verification and a provider wallet are not required. XLM goes to the server-configured Testnet recipient shared across listings; review its address before signing. This is not NGN settlement or electricity delivery.',
+      reason: 'Testnet demonstration only: PowerCircle verification is not required. XLM goes to the provider-configured Testnet wallet when available, otherwise the shared demo recipient; review the exact address before signing. This is not NGN settlement or electricity delivery.',
     };
   }
   if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };
@@ -61,9 +61,9 @@ export function assertProviderPaymentEligibility(provider: PaymentProviderEligib
   if (requireConfirmedPrice && !provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     throw new DomainError('Contact provider for pricing. A provider-listed positive plan price is required before payment.', 409);
   }
-  // The shared Testnet demo never pays the listed provider and does not use
-  // their wallet. Verification and their wallet are intentionally irrelevant
-  // only in this server-routed demo mode; real-provider routes keep both checks.
+  // Testnet demonstrations do not assert real-world payout, but honor a valid
+  // provider-configured Testnet recipient when present. Verification is not
+  // required for this explicitly disclosed server-routed demo mode.
   if (!sharedTestnetDestination) {
     const walletProblem = walletValidationProblem(provider);
     if (walletProblem) throw new DomainError(walletProblem, 409);
