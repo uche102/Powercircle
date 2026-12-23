@@ -574,8 +574,9 @@ export class PrismaStore implements Store {
     if (key && !isValidStellarAddress(key)) throw new DomainError('Enter a valid Stellar public address.', 400);
     if (input.stellarNetwork && input.stellarNetwork !== 'testnet') throw new DomainError('Only Stellar Testnet receiving wallets are supported.', 400);
     const checkedAt = new Date();
+    let updatedRecord: any;
     try {
-      await this.db.providerProfile.update({ where: { id: record.id }, data: {
+      updatedRecord = await this.db.providerProfile.update({ where: { id: record.id }, data: {
         stellarPublicKey: key || null, stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key), stellarWalletCheckedAt: key ? checkedAt : null,
       } });
     } catch (error) {
@@ -583,10 +584,30 @@ export class PrismaStore implements Store {
       // stellarPublicKey is part of the baseline schema; the validation flags
       // are additive. Persist the provider-entered Testnet address safely on
       // older databases and derive the format/network state from that value.
-      await this.db.providerProfile.update({ where: { id: record.id }, data: { stellarPublicKey: key || null } });
+      updatedRecord = await this.db.providerProfile.update({ where: { id: record.id }, data: { stellarPublicKey: key || null } });
     }
-    await this.addAudit(input.actor, 'provider.wallet_updated', `${record.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
-    return (await this.getProvider(record.id))!;
+    // Do not turn a committed wallet update into an apparent save failure just
+    // because the separate audit insert or the richer profile read is
+    // unavailable during a partially migrated deployment. Keep the audit
+    // failure in server logs (never include the submitted public key).
+    try {
+      await this.addAudit(input.actor, 'provider.wallet_updated', `${record.id}; ${key ? 'Testnet public key format/network validated' : 'receiving wallet unregistered'}`);
+    } catch (error) {
+      console.error(`Could not write provider wallet audit entry for ${record.id}`, error);
+    }
+    try {
+      const provider = await this.getProvider(record.id);
+      if (provider) return provider;
+    } catch (error) {
+      console.error(`Could not reload provider ${record.id} after wallet update`, error);
+    }
+    // The wallet column write has already succeeded. Fall back to the row
+    // returned by Prisma so the API can still acknowledge it on legacy schemas.
+    return providerFromRecord({
+      ...record, ...updatedRecord, stellarPublicKey: key || null,
+      stellarNetwork: 'testnet', stellarWalletVerified: Boolean(key),
+      stellarWalletCheckedAt: key ? checkedAt : null,
+    });
   }
   async createService(userId: string, input: ServiceInput, providerId?: string): Promise<Service> {
     const provider = await this.db.providerProfile.findFirst({ where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] } });
