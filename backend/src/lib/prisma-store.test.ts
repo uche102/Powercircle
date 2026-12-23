@@ -22,6 +22,7 @@ describe('PrismaStore authentication schema compatibility', () => {
     });
     expect(created).toMatchObject({ id: 'consumer-1', email: 'consumer@example.com', state: 'Lagos', city: 'Ikeja' });
     expect(findUnique.mock.calls[1][0].select.providerProfile).toEqual({ select: { id: true } });
+    expect(findUnique.mock.calls[1][0].select.providerAccount).toBeUndefined();
     expect(findUnique.mock.calls[1][0].include).toBeUndefined();
   });
 
@@ -38,12 +39,30 @@ describe('PrismaStore authentication schema compatibility', () => {
     expect(emailQuery.where.email).toBe('consumer@example.com');
     expect(emailQuery.select.providerProfile).toEqual({ select: { id: true } });
     expect(emailQuery.select.consumerProfile).toEqual({ select: { state: true, city: true } });
+    expect(emailQuery.select.providerAccount).toBeUndefined();
     expect(emailQuery.include).toBeUndefined();
 
     await store.findUserById('consumer-1');
     const idQuery = findUnique.mock.calls[1][0];
     expect(idQuery.select.passwordHash).toBeUndefined();
     expect(idQuery.select.providerProfile).toEqual({ select: { id: true } });
+  });
+});
+
+describe('PrismaStore shared provider-account queries', () => {
+  it('scopes provider request, subscription, and payment lists by shared account without loading it in auth', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const store = new PrismaStore({
+      connectionRequest: { findMany }, subscription: { findMany }, payment: { findMany },
+    });
+    const owner = { id: 'owner-user', name: 'Owner', email: 'owner@example.test', role: 'provider' as const, createdAt: createdAt.toISOString() };
+
+    await store.listRequests(owner);
+    expect(findMany.mock.calls[0][0].where).toEqual({ provider: { providerAccount: { ownerUserId: owner.id } } });
+    await store.listSubscriptions(owner);
+    expect(findMany.mock.calls[1][0].where).toEqual({ provider: { providerAccount: { ownerUserId: owner.id } } });
+    await store.listPayments(owner);
+    expect(findMany.mock.calls[2][0].where).toEqual({ provider: { providerAccount: { ownerUserId: owner.id } } });
   });
 });
 

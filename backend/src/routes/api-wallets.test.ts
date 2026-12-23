@@ -33,6 +33,40 @@ async function post<T>(base: string, path: string, body: unknown, token?: string
   return { response, data: await response.json() as T };
 }
 
+describe('authentication before shared-account migrations are present', () => {
+  it('registers and signs in consumers without selecting the new ProviderAccount relation', async () => {
+    const users = new Map<string, any>();
+    let userSequence = 0;
+    const db: any = {
+      user: {
+        findUnique: async ({ where, select }: any) => {
+          if (select?.providerAccount) throw new Error('ProviderAccount relation is absent from this database schema.');
+          const record = users.get(where.email ?? [...users.values()].find((item) => item.id === where.id)?.email);
+          return record ? { ...record, consumerProfile: record.consumerProfile, providerProfile: null } : null;
+        },
+        create: async ({ data }: any) => {
+          const record = { id: `consumer-${++userSequence}`, ...data, createdAt: new Date(), consumerProfile: { state: 'Lagos', city: 'Ikeja' } };
+          users.set(record.email, record);
+          return record;
+        },
+      },
+      auditLog: { create: async () => ({}) },
+    };
+    const base = await startApi(new PrismaStore(db));
+    const password = randomBytes(24).toString('base64url');
+    const registration = await post<{ user: { email: string; role: string } }>(base, '/auth/register', {
+      name: 'First Consumer', email: 'fnwakor@gmail.com', password, role: 'consumer', state: 'Lagos', city: 'Ikeja',
+    });
+    expect(registration.response.status).toBe(201);
+    expect(registration.data.user).toMatchObject({ email: 'fnwakor@gmail.com', role: 'consumer' });
+    const login = await post<{ user: { email: string; role: string }; token: string }>(base, '/auth/login', { email: 'fnwakor@gmail.com', password });
+    expect(login.response.status).toBe(200);
+    expect(login.data.user).toMatchObject({ email: 'fnwakor@gmail.com', role: 'consumer' });
+    const session = await fetch(`${base}/auth/me`, { headers: { authorization: `Bearer ${login.data.token}` } });
+    expect(session.status).toBe(200);
+  });
+});
+
 describe('consumer wallet ownership and persistence', () => {
   it('connects, switches, disconnects and isolates wallets per consumer', async () => {
     const store = new DemoStore();
@@ -112,7 +146,7 @@ describe('shared provider-owner initial setup', () => {
         updateMany: async ({ where, data }: any) => { if (account.ownerUserId !== where.ownerUserId) return { count: 0 }; account.ownerUserId = data.ownerUserId; return { count: 1 }; },
       },
       user: {
-        findUnique: async ({ where }: any) => user && (where.email ? user.email === where.email : user.id === where.id) ? { ...user, providerProfile: null, providerAccount: { profiles: account.profiles } } : null,
+        findUnique: async ({ where }: any) => user && (where.email ? user.email === where.email : user.id === where.id) ? { ...user, providerProfile: null, providerAccount: null } : null,
         create: async ({ data }: any) => { sequence++; user = { id: `owner-${sequence}`, ...data, role: 'PROVIDER', createdAt: new Date() }; return user; },
       },
       providerProfile: {
@@ -126,17 +160,17 @@ describe('shared provider-owner initial setup', () => {
     };
     const store = new PrismaStore(db);
     const base = await startApi(store);
-    const setup = await post<{ user: { email: string; providerIds: string[]; passwordHash?: string }; token: string }>(base, '/auth/provider-owner/setup', { name: 'PowerCircle Provider Owner', password, setupToken });
+    const setup = await post<{ user: { email: string; providerIds?: string[]; passwordHash?: string }; token: string }>(base, '/auth/provider-owner/setup', { name: 'PowerCircle Provider Owner', password, setupToken });
     expect(setup.response.status).toBe(201);
     expect(setup.data.user.email).toBe('nwakoruche192@gmail.com');
-    expect(setup.data.user.providerIds).toEqual(ids);
+    expect(setup.data.user.providerIds).toBeUndefined();
     expect(setup.data.user.passwordHash).toBeUndefined();
     expect(sequence).toBe(1);
     expect(account.ownerUserId).toBe(user.id);
 
-    const login = await post<{ user: { id: string; email: string; providerIds: string[] } }>(base, '/auth/login', { email: 'nwakoruche192@gmail.com', password });
+    const login = await post<{ user: { id: string; email: string; providerIds?: string[] } }>(base, '/auth/login', { email: 'nwakoruche192@gmail.com', password });
     expect(login.response.status).toBe(200);
-    expect(login.data.user.providerIds).toEqual(ids);
+    expect(login.data.user.providerIds).toBeUndefined();
     const ownedListings = await store.listProviderListings(login.data.user.id);
     expect(ownedListings.map((item) => item.id)).toEqual(ids);
     for (const id of ids) {

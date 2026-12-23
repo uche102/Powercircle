@@ -49,13 +49,11 @@ const authUserSelect = {
   id: true, name: true, email: true, passwordHash: true, role: true, createdAt: true,
   consumerProfile: { select: { state: true, city: true } },
   providerProfile: { select: { id: true } },
-  providerAccount: { select: { profiles: { select: { id: true }, orderBy: { id: 'asc' } } } },
 } as const;
 const authUserWithoutPasswordSelect = {
   id: true, name: true, email: true, role: true, createdAt: true,
   consumerProfile: { select: { state: true, city: true } },
   providerProfile: { select: { id: true } },
-  providerAccount: { select: { profiles: { select: { id: true }, orderBy: { id: 'asc' } } } },
 } as const;
 
 function userFromRecord(record: any): User {
@@ -63,7 +61,7 @@ function userFromRecord(record: any): User {
   return {
     id: record.id, name: record.name, email: record.email, role: roleFromDb[record.role as keyof typeof roleFromDb],
     state: record.consumerProfile?.state, city: record.consumerProfile?.city,
-    providerId: providerIds[0], providerIds, createdAt: iso(record.createdAt),
+    providerId: providerIds[0], ...(providerIds.length ? { providerIds } : {}), createdAt: iso(record.createdAt),
   };
 }
 function planFromRecord(record: any): Plan {
@@ -212,6 +210,12 @@ function paymentFromRecord(record: any): Payment {
 export class PrismaStore implements Store {
   readonly mode = 'postgres' as const;
   constructor(private readonly db: any) {}
+
+  private async ownsSharedProviderListing(userId: string, providerId: string): Promise<boolean> {
+    return Boolean(await this.db.providerProfile.findFirst({
+      where: { id: providerId, providerAccount: { ownerUserId: userId } }, select: { id: true },
+    }));
+  }
 
   async findUserByEmail(email: string): Promise<AuthUser | undefined> {
     const normalizedEmail = email.trim().toLowerCase();
@@ -424,8 +428,9 @@ export class PrismaStore implements Store {
   }
   async listRequests(user: User): Promise<ConnectionRequest[]> {
     const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
-    if (user.role === 'provider' && providerIds.length === 0) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } }
+      : user.role === 'provider' ? providerIds.length ? { providerId: { in: providerIds } }
+        : { provider: { providerAccount: { ownerUserId: user.id } } } : {};
     const records = await this.db.connectionRequest.findMany({ where, include: requestInclude, orderBy: { createdAt: 'desc' } });
     return records.map(requestFromRecord);
   }
@@ -454,7 +459,12 @@ export class PrismaStore implements Store {
     const record = await this.db.connectionRequest.findUnique({ where: { id: requestId }, include: requestInclude });
     if (!record) throw new DomainError('Request not found.', 404);
     const request = requestFromRecord(record);
-    if (actor.role === 'provider' && !(actor.providerIds?.length ? actor.providerIds : [actor.providerId]).includes(request.providerId)) throw new DomainError('You cannot manage this provider request.', 403);
+    if (actor.role === 'provider') {
+      const providerIds = actor.providerIds?.length ? actor.providerIds : actor.providerId ? [actor.providerId] : [];
+      const authorized = providerIds.length ? providerIds.includes(request.providerId)
+        : await this.ownsSharedProviderListing(actor.id, request.providerId);
+      if (!authorized) throw new DomainError('You cannot manage this provider request.', 403);
+    }
     if (actor.role === 'consumer' && request.consumerId !== actor.id) throw new DomainError('You cannot manage this request.', 403);
     const allowed: Record<RequestStatus, RequestStatus[]> = { Pending: ['Accepted', 'Rejected', 'Cancelled'], Accepted: ['Active', 'Rejected', 'Cancelled', 'Completed'], Rejected: [], Active: ['Completed', 'Cancelled'], Completed: [], Cancelled: [] };
     if (!allowed[request.status].includes(status)) throw new DomainError(`Cannot change request from ${request.status} to ${status}.`, 409);
@@ -467,8 +477,9 @@ export class PrismaStore implements Store {
   }
   async listSubscriptions(user: User): Promise<Subscription[]> {
     const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
-    if (user.role === 'provider' && providerIds.length === 0) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } }
+      : user.role === 'provider' ? providerIds.length ? { providerId: { in: providerIds } }
+        : { provider: { providerAccount: { ownerUserId: user.id } } } : {};
     const records = await this.db.subscription.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, plan: true }, orderBy: { startedAt: 'desc' } });
     return records.map((record: any) => ({ id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status: record.status === 'ACTIVE' ? 'Active' : record.status === 'PAUSED' ? 'Paused' : 'Ended', startedAt: iso(record.startedAt) }));
   }
@@ -480,7 +491,12 @@ export class PrismaStore implements Store {
       if (status !== 'Ended') throw new DomainError('Consumers can end their own subscriptions.', 403);
       await this.db.connectionRequest.updateMany({ where: { id: existing.requestId, status: { in: ['ACCEPTED', 'ACTIVE'] } }, data: { status: 'CANCELLED', updatedAt: new Date() } });
     } else {
-      if (actor.role === 'provider' && !(actor.providerIds?.length ? actor.providerIds : [actor.providerId]).includes(existing.providerId)) throw new DomainError('You cannot manage this subscription.', 403);
+      if (actor.role === 'provider') {
+        const providerIds = actor.providerIds?.length ? actor.providerIds : actor.providerId ? [actor.providerId] : [];
+        const authorized = providerIds.length ? providerIds.includes(existing.providerId)
+          : await this.ownsSharedProviderListing(actor.id, existing.providerId);
+        if (!authorized) throw new DomainError('You cannot manage this subscription.', 403);
+      }
       if (!['provider', 'admin'].includes(actor.role)) throw new DomainError('Only consumers, providers or administrators can manage subscriptions.', 403);
     }
     const dbStatus = status === 'Active' ? 'ACTIVE' : status === 'Paused' ? 'PAUSED' : 'ENDED';
@@ -491,8 +507,9 @@ export class PrismaStore implements Store {
   }
   async listPayments(user: User): Promise<Payment[]> {
     const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
-    if (user.role === 'provider' && providerIds.length === 0) return [];
-    const where = user.role === 'consumer' ? { consumer: { userId: user.id } } : user.role === 'provider' ? { providerId: { in: providerIds } } : {};
+    const where = user.role === 'consumer' ? { consumer: { userId: user.id } }
+      : user.role === 'provider' ? providerIds.length ? { providerId: { in: providerIds } }
+        : { provider: { providerAccount: { ownerUserId: user.id } } } : {};
     const records = await this.db.payment.findMany({ where, include: paymentInclude, orderBy: { createdAt: 'desc' } });
     return records.map(paymentFromRecord);
   }
