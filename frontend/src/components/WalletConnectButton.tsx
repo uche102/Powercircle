@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ApiError } from '../lib/api';
 import { useVarialWallet } from '../lib/varialWalletContext';
 
 function errorMessage(reason: unknown) {
@@ -13,6 +14,7 @@ function shortAddress(address: string) {
 export function WalletConnectButton({ showAddress = false }: { showAddress?: boolean }) {
   const { adapterId, wallet, connecting, disconnecting, error: walletError, connect, disconnect, refresh } = useVarialWallet();
   const [error, setError] = useState('');
+  const [errorReference, setErrorReference] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -38,36 +40,42 @@ export function WalletConnectButton({ showAddress = false }: { showAddress?: boo
     setCopied(false);
   }, [wallet?.address]);
 
+  const clearError = () => { setError(''); setErrorReference(''); };
+  const captureError = (reason: unknown) => {
+    setError(errorMessage(reason));
+    setErrorReference(reason instanceof ApiError ? reason.referenceId ?? '' : '');
+  };
+
   const connectWallet = async () => {
-    setError('');
+    clearError();
     setMenuOpen(false);
     try { await connect(); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { captureError(reason); }
   };
 
   const refreshWallet = async () => {
-    setError('');
+    clearError();
     setMenuOpen(false);
     try { await refresh(); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { captureError(reason); }
   };
 
   const disconnectWallet = async () => {
-    setError('');
+    clearError();
     setMenuOpen(false);
     try { await disconnect(); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { captureError(reason); }
   };
 
   const copyAddress = async () => {
     if (!wallet) return;
-    setError('');
+    clearError();
     try {
       if (!navigator.clipboard) throw new Error('Clipboard access is unavailable.');
       await navigator.clipboard.writeText(wallet.address);
       setCopied(true);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not copy the address.');
+      captureError(reason instanceof Error ? reason : new Error('Could not copy the address.'));
     }
   };
 
@@ -109,14 +117,14 @@ export function WalletConnectButton({ showAddress = false }: { showAddress?: boo
         <p className="mt-2 px-3 text-[10px] leading-4 text-slate-400">Stellar Testnet only. Switch accounts in your wallet; this page refreshes automatically.</p>
       </div>}
       {showAddress && <p className="mt-2 break-all font-mono text-[10px] leading-4 text-emerald-700">{wallet.address}</p>}
-      {(error || walletError) && <p className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert">{error || walletError}</p>}
+      {(error || walletError) && <div className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert"><p>{error || walletError}</p>{errorReference && <p className="mt-1 text-slate-500">Reference: <code className="select-all font-mono">{errorReference}</code></p>}</div>}
     </div>;
   }
 
   return <div className="min-w-0">
     <button type="button" className="btn-primary !px-4 !py-2 !text-xs" disabled={connecting} onClick={() => { void connectWallet(); }}>
-      {connecting ? `Connecting ${adapterId}…` : `Connect ${adapterId} Wallet`}
+      {connecting ? 'Connecting wallet…' : 'Connect Wallet'}
     </button>
-    {(error || walletError) && <p className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert">{error || walletError}</p>}
+    {(error || walletError) && <div className="mt-2 max-w-72 text-[11px] leading-4 text-red-600" role="alert"><p>{error || walletError}</p>{errorReference && <p className="mt-1 text-slate-500">Reference: <code className="select-all font-mono">{errorReference}</code></p>}</div>}
   </div>;
 }

@@ -31,31 +31,39 @@ function walletValidationProblem(provider: PaymentProviderEligibility): string |
 
 /** A display/audit summary, separate from the actual preparation guards. */
 export function paymentEligibilitySummary(provider: PaymentProviderEligibility, sharedTestnetDestination = false): PaymentEligibilitySummary {
-  if (!provider.available) return { eligible: false, reason: 'Not onboarded for PowerCircle requests or payments.' };
+  if (!provider.available) return { eligible: false, reason: 'This listing is not currently available for payment demonstrations.' };
+  if (sharedTestnetDestination) {
+    if (!provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
+      return { eligible: false, reason: 'A provider-listed positive plan price is required to prepare the Testnet demonstration.' };
+    }
+    return {
+      eligible: true,
+      reason: 'Testnet demonstration only: PowerCircle verification and a provider wallet are not required. XLM goes to PowerCircle’s shared demo receiver, not to the provider; this is not NGN settlement or electricity delivery.',
+    };
+  }
   if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };
   if (!provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     return { eligible: false, reason: 'No confirmed positive plan price.' };
   }
-  if (!sharedTestnetDestination) {
-    const walletProblem = walletValidationProblem(provider);
-    if (walletProblem) return { eligible: false, reason: walletProblem };
-  } else {
-    return { eligible: true, reason: 'Testnet demonstration only: payment goes to PowerCircle’s shared demonstration wallet; this is not electricity delivery or NGN settlement.' };
-  }
+  const walletProblem = walletValidationProblem(provider);
+  if (walletProblem) return { eligible: false, reason: walletProblem };
   return { eligible: true, reason: 'Testnet payment preparation is enabled; this is not electricity delivery or NGN settlement.' };
 }
 
-/** Payment initiation enforces onboarding, verification, pricing, and the selected backend routing mode. */
+/** Enforces provider requirements appropriate to the selected recipient/routing mode. */
 export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false, sharedTestnetDestination = false): void {
-  if (!provider.available || provider.verification !== 'Verified (platform)') {
-    throw new DomainError('This provider is not onboarded and verified for payments.', 409);
+  if (!provider.available) {
+    throw new DomainError('This provider listing is not currently available for payment.', 409);
+  }
+  if (!sharedTestnetDestination && provider.verification !== 'Verified (platform)') {
+    throw new DomainError('This provider must be onboarded and verified before real-provider payments.', 409);
   }
   if (requireConfirmedPrice && !provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
-    throw new DomainError('Contact provider for pricing. A confirmed positive plan price is required before payment.', 409);
+    throw new DomainError('Contact provider for pricing. A provider-listed positive plan price is required before payment.', 409);
   }
-  // In the explicitly Testnet-only shared-recipient flow, a provider's own
-  // Stellar wallet is neither needed nor used. Other verification/availability
-  // and confirmed-price guards above remain unchanged.
+  // The shared Testnet demo never pays the listed provider and does not use
+  // their wallet. Verification and their wallet are intentionally irrelevant
+  // only in this server-routed demo mode; real-provider routes keep both checks.
   if (!sharedTestnetDestination) {
     const walletProblem = walletValidationProblem(provider);
     if (walletProblem) throw new DomainError(walletProblem, 409);

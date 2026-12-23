@@ -84,7 +84,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
     || (request.providerVerification !== undefined && request.providerVerification !== 'Verified (platform)')
     || request.providerHasConfirmedPrice === false));
   if (requestPaymentBlocked) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>Payment unavailable.</strong> Contact the provider for pricing. Payment requires completed onboarding, platform verification, and a confirmed price.</div>;
-  if (provider && (!provider.available || provider.verification !== 'Verified (platform)' || provider.paymentEligible === false)) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>{provider.testnetDemo ? 'Testnet demonstration unavailable.' : 'Real provider payments are disabled.'}</strong> {provider.paymentEligibilityReason || 'Requires provider verification, availability, and confirmed pricing.'}</div>;
+  if (provider && (!provider.available || provider.paymentEligible === false)) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>{provider.testnetDemo ? 'Testnet demonstration unavailable.' : 'Testnet payment demonstration unavailable.'}</strong> {provider.paymentEligibilityReason || 'Requires an available provider listing and provider-listed plan price.'}</div>;
   if (direct && !provider?.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) return <div className="mt-4 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-800"><strong>Contact provider for pricing.</strong> A demonstration payment cannot be prepared without a confirmed positive plan price.</div>;
 
   const resetAttempt = () => {
@@ -109,7 +109,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
   const preparePayment = async () => {
     if (!wallet) {
       setMessageKind('error');
-      setMessage('Connect VARIAL Wallet before preparing a Testnet payment.');
+      setMessage('Connect Wallet before preparing a Testnet payment.');
       return;
     }
     const selectedPlan = direct ? provider?.plans.find((plan) => plan.id === selectedPlanId) : undefined;
@@ -123,14 +123,15 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
     setSignedXdr(null); setReviewConfirmed(false); setAttemptStatus(null); setPhase('idle');
     try {
       let result: Prepared;
+      let directQuote: PaymentQuote | undefined;
       if (direct) {
         const quoteResponse = await api<PaymentQuote & { quote?: PaymentQuote }>('/payments/stellar/quote', json({
           providerId, planId: selectedPlanId, source: wallet.address,
         }));
-        const directQuote = quoteResponse.quote ?? quoteResponse;
+        directQuote = quoteResponse.quote ?? quoteResponse;
         if (directQuote.paymentType !== 'direct' || directQuote.requestId
           || directQuote.providerId !== providerId || directQuote.planId !== selectedPlanId
-          || directQuote.source !== wallet.address || directQuote.destination !== provider?.stellarPublicKey
+          || directQuote.source !== wallet.address || !directQuote.destination
           || directQuote.amountNGN !== selectedPlan?.priceNGN || !directQuote.amountXlm
           || !directQuote.expiresAt || !Number.isFinite(Date.parse(directQuote.expiresAt))
           || Date.parse(directQuote.expiresAt) <= Date.now()) {
@@ -147,8 +148,9 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       }
       // The API remains authoritative, but the browser also refuses to review or
       // sign a response that is not explicitly for this Testnet wallet/source.
-      if (result.network !== 'testnet' || result.networkPassphrase !== TESTNET_PASSPHRASE || result.source !== wallet.address) {
-        throw new Error('The prepared transaction does not match this Stellar Testnet wallet. No signature was requested.');
+      if (result.network !== 'testnet' || result.networkPassphrase !== TESTNET_PASSPHRASE || result.source !== wallet.address
+        || (direct && directQuote && result.destination !== directQuote.destination)) {
+        throw new Error('The prepared transaction does not match this Stellar Testnet wallet or server-issued quote. No signature was requested.');
       }
       const returnedQuoteId = result.quoteId ?? result.quote?.quoteId ?? result.payment.stellarQuoteId;
       if (direct && !returnedQuoteId) throw new Error('The direct preparation did not return its required NGN quotation. No signature was requested.');
@@ -284,10 +286,11 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
 
   return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">{testnetDemo ? 'PowerCircle Testnet Demo Provider' : direct ? 'Direct Testnet payment' : 'Payment demonstration'}</p><span className="text-[10px] font-semibold text-slate-400">Stellar Testnet · simulated value · no NGN settlement</span></div>
-    <div className="mt-2 flex flex-wrap gap-2">{testnetDemo && <TestnetDemoBadge />}{provider && <PaymentEligibilityBadge eligible={provider.paymentEligible} testnetDemo={testnetDemo} />}</div>
+    <div className="mt-2 flex flex-wrap gap-2">{testnetDemo && <TestnetDemoBadge />}{provider && <PaymentEligibilityBadge eligible={provider.paymentEligible} testnetDemo={provider.paymentEligible === true} />}</div>
     <p className="mt-2 text-xs leading-5 text-slate-500">{testnetDemo ? 'Platform-owned Testnet demonstration plan only. The illustrative NGN price is a quotation reference; no real company partnership, electricity delivery, or naira settlement is created.' : direct ? `Testnet demonstration associated with ${providerName}; the XLM goes to PowerCircle’s shared demonstration wallet, not the provider. No connection request or naira settlement is created.` : 'Record a labelled demo entry or complete a Testnet XLM demonstration payment with VARIAL. Testnet XLM is a simulated value; the naira plan price is a reference, not an automatic conversion or settlement.'}</p>
     {provider?.demo && !testnetDemo && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-[11px] leading-4 text-amber-800">Demo Provider verification is fictional platform demonstration only; not regulatory licensing or independent verification.</p>}
     {provider?.paymentEligibilityReason && <p className="mt-2 text-[11px] leading-4 text-slate-500">{provider.paymentEligibilityReason}</p>}
+    {direct && provider && provider.verification !== 'Verified (platform)' && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] leading-4 text-amber-900"><strong>Unverified listing — Testnet demo only.</strong> This payment does not verify the provider or pay the provider.</p>}
 
     <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold leading-5 text-amber-950">Testnet demonstration: payments to providers currently go to PowerCircle's shared demonstration wallet. No real electricity provider receives these funds.</p>
     {direct && provider && !prepared && <dl className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white p-3 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
@@ -297,7 +300,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Shared Testnet demonstration destination</dt><dd className="break-all font-mono">PowerCircle-configured server destination; shown for review after quote preparation.</dd></div>
     </dl>}
     <section className="mt-4" aria-label="VARIAL wallet connection"><WalletConnectButton showAddress /></section>
-    {!wallet && <p className="mt-2 text-[11px] leading-4 text-amber-700">Connect VARIAL Wallet to enable preparation. The wallet must use Stellar Testnet.</p>}
+    {!wallet && <p className="mt-2 text-[11px] leading-4 text-amber-700">Connect Wallet to enable preparation. The wallet must use Stellar Testnet.</p>}
 
     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
       {!direct && !testnetDemo && <button className="btn-ghost !py-2" disabled={busy || walletConnecting || Boolean(prepared)} onClick={demoPayment}>Record demo payment</button>}

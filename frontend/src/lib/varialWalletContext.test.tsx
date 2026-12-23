@@ -92,7 +92,7 @@ describe('VARIAL wallet lifecycle', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     await render(<VarialWalletProvider sdk={fake.sdk}><WalletConnectButton showAddress /></VarialWalletProvider>);
 
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     expect(container.textContent).toContain(ADDRESS_A);
     expect(FakeWatcher.instances).toHaveLength(1);
 
@@ -112,59 +112,49 @@ describe('VARIAL wallet lifecycle', () => {
 
     await click(button('Disconnect'));
     expect(fake.disconnectMock).toHaveBeenCalledOnce();
-    expect(button('Connect VARIAL Wallet')).toBeTruthy();
+    expect(button('Connect Wallet')).toBeTruthy();
     expect(container.textContent).not.toContain(ADDRESS_B);
 
     fake.switchTo(ADDRESS_C);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
     expect(container.textContent).toContain(ADDRESS_C);
   });
 
   it('clears the connected state when VARIAL leaves Testnet', async () => {
     const fake = fakeSdk();
     await render(<VarialWalletProvider sdk={fake.sdk}><WalletConnectButton /></VarialWalletProvider>);
-    await click(button('Connect VARIAL Wallet'));
+    await click(button('Connect Wallet'));
 
     await act(async () => { FakeWatcher.instances[FakeWatcher.instances.length - 1]!.emit({ address: ADDRESS_A, network: 'PUBLIC', networkPassphrase: PUBLIC_PASSPHRASE }); });
-    expect(button('Connect VARIAL Wallet')).toBeTruthy();
-    expect(container.textContent).toContain('VARIAL must use Stellar Testnet');
+    expect(button('Connect Wallet')).toBeTruthy();
+    expect(container.textContent).toContain('This wallet is not on Stellar Testnet');
   });
 
-  it('proves and persists the consumer wallet through the extensible adapter interface', async () => {
+  it('connects a Testnet wallet for a signed-in user without a second sign-in or server-side wallet association', async () => {
     localStorage.setItem(TOKEN_KEY, 'consumer-session');
     localStorage.setItem(USER_KEY, JSON.stringify({ id: 'consumer-one', role: 'consumer' }));
-    const signedXdr = 'adapter-signed-test-envelope';
     let walletChange: Parameters<NonNullable<ConsumerWalletAdapter['watchWalletChanges']>>[0] | undefined;
     const adapter: ConsumerWalletAdapter = {
       id: 'Freighter-compatible',
       connect: async () => ({ address: ADDRESS_A, network: 'TESTNET', networkPassphrase: TESTNET_PASSPHRASE }),
       disconnect: vi.fn(async () => undefined),
       refresh: async () => null,
-      signTransaction: vi.fn(async () => ({ signedXdr })),
       watchWalletChanges: (callback) => { walletChange = callback; return { stop: vi.fn() }; },
     };
-    const calls: { path: string; method: string; body?: any }[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input); const method = init?.method ?? 'GET';
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      calls.push({ path, method, body });
-      const payload = path.endsWith('/wallets/challenge') ? { unsignedXdr: 'server-issued-unsigned-xdr' }
-        : path.endsWith('/wallets/verify') ? { wallet: { id: 'wallet-association-1' } }
-          : { wallets: [{ id: 'wallet-association-1', connected: true, publicKey: ADDRESS_A }] };
-      return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
     await render(<VarialWalletProvider adapter={adapter}><WalletConnectButton showAddress /></VarialWalletProvider>);
-    await click(button('Connect Freighter-compatible Wallet'));
-    expect(adapter.signTransaction).toHaveBeenCalledWith('server-issued-unsigned-xdr', { address: ADDRESS_A, networkPassphrase: TESTNET_PASSPHRASE });
-    expect(calls.find((call) => call.path.endsWith('/wallets/challenge'))?.body).toEqual({ publicKey: ADDRESS_A, network: 'testnet', adapter: 'Freighter-compatible' });
-    expect(calls.find((call) => call.path.endsWith('/wallets/verify'))?.body).toEqual({ publicKey: ADDRESS_A, signedXdr });
+    await click(button('Connect Wallet'));
+    expect(container.textContent).toContain(ADDRESS_A);
+    expect(fetchMock).not.toHaveBeenCalled();
+
     await act(async () => { walletChange?.({ address: ADDRESS_B, network: 'TESTNET', networkPassphrase: TESTNET_PASSPHRASE }); await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(container.textContent).toContain(ADDRESS_B);
-    expect(calls.filter((call) => call.path.endsWith('/wallets/challenge'))).toHaveLength(2);
-    expect([...calls].reverse().find((call) => call.path.endsWith('/wallets/verify'))?.body).toEqual({ publicKey: ADDRESS_B, signedXdr });
+    expect(fetchMock).not.toHaveBeenCalled();
+
     await click(container.querySelector('button[aria-label="Open Freighter-compatible wallet menu"]')!);
     await click(button('Disconnect'));
-    expect(calls.some((call) => call.path.endsWith('/wallets/wallet-association-1') && call.method === 'DELETE')).toBe(true);
     expect(adapter.disconnect).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

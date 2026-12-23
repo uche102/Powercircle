@@ -20,9 +20,19 @@ describe('payment prerequisites', () => {
     expect(() => assertConfirmedPlanPrice({ priceNGN: 1000 })).not.toThrow();
   });
 
-  it('rejects an unonboarded or unverified provider even when a destination exists', () => {
-    expect(() => assertProviderPaymentEligibility({ ...payableProvider, available: false }, true)).toThrow('not onboarded and verified');
-    expect(() => assertProviderPaymentEligibility({ ...payableProvider, verification: 'Pending verification' }, true)).toThrow('not onboarded and verified');
+  it('keeps real-provider payment eligibility gated on availability and platform verification', () => {
+    expect(() => assertProviderPaymentEligibility({ ...payableProvider, available: false }, true)).toThrow('not currently available');
+    expect(() => assertProviderPaymentEligibility({ ...payableProvider, verification: 'Pending verification' }, true)).toThrow('onboarded and verified');
+    expect(paymentEligibilitySummary({ ...payableProvider, verification: 'Pending verification' }).eligible).toBe(false);
+  });
+
+  it('allows available unverified providers in the shared Testnet demo only when a real listed plan exists', () => {
+    const pendingProvider = { ...payableProvider, verification: 'Pending verification', stellarPublicKey: undefined, stellarWalletVerified: false };
+    expect(() => assertProviderPaymentEligibility(pendingProvider, true, true)).not.toThrow();
+    expect(paymentEligibilitySummary(pendingProvider, true)).toMatchObject({ eligible: true });
+    expect(paymentEligibilitySummary(pendingProvider, true).reason).toContain('not to the provider');
+    expect(() => assertProviderPaymentEligibility({ ...pendingProvider, available: false }, true, true)).toThrow('not currently available');
+    expect(() => assertProviderPaymentEligibility({ ...pendingProvider, plans: [] }, true, true)).toThrow('provider-listed positive plan price');
   });
 
   it('rejects direct payment initiation without a confirmed plan price', () => {
@@ -31,9 +41,9 @@ describe('payment prerequisites', () => {
     expect(() => assertConfirmedPlanPrice({ priceNGN: -1 })).toThrow('confirmed positive price');
   });
 
-  it('blocks a real company even if a destination is present but onboarding is not complete', () => {
-    const realProvider = { ...payableProvider, id: 'provider-darway-coast-nigeria', available: false };
-    expect(() => assertProviderPaymentEligibility(realProvider, true)).toThrow('not onboarded and verified');
+  it('blocks a real-provider payout for an unverified company even if a destination is present', () => {
+    const realProvider = { ...payableProvider, id: 'provider-darway-coast-nigeria', verification: 'Pending verification' };
+    expect(() => assertProviderPaymentEligibility(realProvider, true)).toThrow('onboarded and verified');
     expect(paymentEligibilitySummary(realProvider).eligible).toBe(false);
   });
 
