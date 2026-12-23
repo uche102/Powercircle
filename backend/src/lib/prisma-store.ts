@@ -544,15 +544,30 @@ export class PrismaStore implements Store {
       residential: input.residential, commercial: input.commercial, available: existing.providerAccountId ? false : input.available,
     };
     const writeLegacyProfile = async (includeContactPhone: boolean) => {
-      const data = {
-        ...baseProfileData,
-        ...(includeContactPhone && input.contactPhone !== undefined ? { contactPhone: input.contactPhone.trim() || null } : {}),
-      };
-      await this.db.$transaction([
-        this.db.providerProfile.update({ where: { id: existing.id }, data }),
-        this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
-        this.db.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) }),
-      ]);
+      await this.db.$transaction(async (tx: any) => {
+        // Prisma update() returns every scalar model field by default. On a
+        // baseline database that makes even a core-field update SELECT the
+        // absent ProviderProfile.providerAccountId column. Use a parameterized
+        // SQL UPDATE so the legacy write touches only columns known to exist.
+        const updateCount = includeContactPhone && input.contactPhone !== undefined
+          ? await tx.$executeRaw`UPDATE "ProviderProfile" SET
+              "name" = ${input.name}, "description" = ${input.description},
+              "category" = CAST(${categoryToDb[input.category]} AS "ProviderCategory"),
+              "regulatoryNote" = ${input.regulatoryNote}, "residential" = ${input.residential},
+              "commercial" = ${input.commercial}, "available" = ${existing.providerAccountId ? false : input.available},
+              "contactPhone" = ${input.contactPhone.trim() || null}, "updatedAt" = NOW()
+            WHERE "id" = ${existing.id}`
+          : await tx.$executeRaw`UPDATE "ProviderProfile" SET
+              "name" = ${input.name}, "description" = ${input.description},
+              "category" = CAST(${categoryToDb[input.category]} AS "ProviderCategory"),
+              "regulatoryNote" = ${input.regulatoryNote}, "residential" = ${input.residential},
+              "commercial" = ${input.commercial}, "available" = ${existing.providerAccountId ? false : input.available},
+              "updatedAt" = NOW()
+            WHERE "id" = ${existing.id}`;
+        if (updateCount !== 1) throw new DomainError('Provider profile not found or no longer available.', 404);
+        await tx.providerServiceArea.deleteMany({ where: { providerId: existing.id } });
+        await tx.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) });
+      });
     };
     if (legacyLookup) {
       try { await writeLegacyProfile(true); }
@@ -625,9 +640,14 @@ export class PrismaStore implements Store {
     } catch (error) {
       if (!isMissingAdditiveSchema(error)) throw error;
       // stellarPublicKey is part of the baseline schema; the validation flags
-      // are additive. Persist the provider-entered Testnet address safely on
-      // older databases and derive the format/network state from that value.
-      updatedRecord = await this.db.providerProfile.update({ where: { id: record.id }, data: { stellarPublicKey: key || null } });
+      // are additive. Prisma update() still selects every model scalar on
+      // return, including absent additive columns, so write only the stable
+      // columns with parameterized SQL on older databases.
+      const changed = await this.db.$executeRaw`UPDATE "ProviderProfile"
+        SET "stellarPublicKey" = ${key || null}, "updatedAt" = NOW()
+        WHERE "id" = ${record.id}`;
+      if (changed !== 1) throw new DomainError('Provider profile not found or no longer available.', 404);
+      updatedRecord = { stellarPublicKey: key || null };
     }
     // Do not turn a committed wallet update into an apparent save failure just
     // because the separate audit insert or the richer profile read is
