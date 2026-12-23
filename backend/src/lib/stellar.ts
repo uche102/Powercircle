@@ -10,15 +10,19 @@ import { formatStellarUnits, normalizeStellarAmount } from './xlm.js';
 
 export { normalizeStellarAmount } from './xlm.js';
 
-const network = process.env.STELLAR_NETWORK || 'testnet';
+const network = (process.env.STELLAR_NETWORK || 'testnet').trim().toLowerCase();
 const horizonUrl = process.env.STELLAR_HORIZON_URL || 'https://horizon-testnet.stellar.org';
-const passphrase = process.env.STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET;
+const passphrase = (process.env.STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET).trim();
+
+export function isStellarTestnetConfig(networkName: string, networkPassphrase: string): boolean {
+  return networkName.trim().toLowerCase() === 'testnet' && networkPassphrase.trim() === Networks.TESTNET;
+}
 
 export const stellarConfig = {
   network,
   horizonUrl,
   passphrase,
-  enabled: network === 'testnet' && passphrase === Networks.TESTNET,
+  enabled: isStellarTestnetConfig(network, passphrase),
 };
 
 function server() {
