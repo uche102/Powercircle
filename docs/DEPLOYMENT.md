@@ -179,7 +179,9 @@ production variable. The backend binds to `0.0.0.0`.
 ### Vercel frontend (separate service)
 
 The connected Vercel project is `powercircle`, with root directory `frontend` and
-production alias `https://powercircle.vercel.app`. Set or confirm:
+production alias `https://powercircle.vercel.app`. `frontend/vercel.json` rewrites
+SPA paths such as `/dashboard` to the app shell so direct navigation and refreshes
+resolve through React Router instead of returning a static-host 404. Set or confirm:
 
 ```text
 VITE_API_BASE_URL=https://powercircle-api.onrender.com/api
