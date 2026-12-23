@@ -152,10 +152,11 @@ describe('provider dashboard legacy-schema API integration', () => {
     };
     const providerProfile = {
       findFirst: vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValue(profile),
-      update: vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValue({ ...profile, stellarPublicKey: key }),
+      update: vi.fn().mockRejectedValue(schemaDrift),
       findUnique: vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValue({ ...profile, stellarPublicKey: key }),
     };
-    const store = new PrismaStore({ providerProfile, auditLog: { create: vi.fn().mockResolvedValue({}) } });
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    const store = new PrismaStore({ providerProfile, $executeRaw: executeRaw, auditLog: { create: vi.fn().mockResolvedValue({}) } });
     const providerUser = {
       id: 'provider-user', name: 'Provider Owner', email: 'provider@example.test', role: 'provider' as const,
       providerId: 'provider-new', providerIds: ['provider-new'], createdAt: createdAt.toISOString(),
@@ -171,7 +172,10 @@ describe('provider dashboard legacy-schema API integration', () => {
     const result = (await response.json()).provider;
     expect(result).toMatchObject({ id: 'provider-new', stellarPublicKey: key, stellarNetwork: 'testnet', stellarWalletVerified: true });
     expect(providerProfile.findFirst.mock.calls[1][0].where).toEqual({ id: 'provider-new', userId: 'provider-user' });
-    expect(providerProfile.update.mock.calls[1][0].data).toEqual({ stellarPublicKey: key });
+    expect(providerProfile.update).toHaveBeenCalledOnce();
+    expect(executeRaw).toHaveBeenCalledOnce();
+    expect(executeRaw.mock.calls[0][0].join(' ')).toContain('UPDATE "ProviderProfile"');
+    expect(executeRaw.mock.calls[0][1]).toContain(key);
   });
 
   it('updates a provider profile when production still has the original schema', async () => {
@@ -189,16 +193,18 @@ describe('provider dashboard legacy-schema API integration', () => {
     };
     const providerProfile = {
       findFirst: vi.fn().mockRejectedValueOnce(sharedAccountDrift).mockResolvedValue(profile),
-      update: vi.fn().mockResolvedValue(updatedProfile),
+      update: vi.fn().mockRejectedValue(additiveColumnDrift),
       findUnique: vi.fn().mockRejectedValueOnce(additiveColumnDrift).mockResolvedValue(updatedProfile),
     };
     const providerServiceArea = {
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
     };
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    const transactionClient = { $executeRaw: executeRaw, providerServiceArea };
     const store = new PrismaStore({
       providerProfile, providerServiceArea,
-      $transaction: vi.fn((operations: Promise<unknown>[]) => Promise.all(operations)),
+      $transaction: vi.fn((operation: (tx: any) => unknown) => operation(transactionClient)),
     });
     const providerUser = {
       id: 'provider-user', name: 'Provider Owner', email: 'provider@example.test', role: 'provider' as const,
@@ -222,10 +228,12 @@ describe('provider dashboard legacy-schema API integration', () => {
       serviceAreas: [{ state: 'Kaduna', cities: ['Kaduna'] }],
     });
     expect(providerProfile.findFirst.mock.calls[1][0]).toMatchObject({ where: { id: profile.id, userId: providerUser.id } });
-    expect(providerProfile.update).toHaveBeenCalledOnce();
-    expect(providerProfile.update.mock.calls[0][0].data).toMatchObject({
-      name: 'Updated Provider', contactPhone: '+2348012345678',
-    });
+    expect(providerProfile.update).not.toHaveBeenCalled();
+    expect(executeRaw).toHaveBeenCalledOnce();
+    expect(executeRaw.mock.calls[0][0].join(' ')).toContain('"contactPhone"');
+    expect(executeRaw.mock.calls[0]).toContain('+2348012345678');
+    expect(providerServiceArea.deleteMany).toHaveBeenCalledOnce();
+    expect(providerServiceArea.createMany).toHaveBeenCalledOnce();
   });
 
   it('acknowledges a committed legacy wallet save even when audit logging and the rich profile reload fail', async () => {
