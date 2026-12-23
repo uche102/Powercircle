@@ -42,7 +42,7 @@ const providerPayload = (provider: Provider): Provider => {
   return {
     ...provider, paymentEligible: eligible,
     paymentEligibilityReason: !stellarConfig.enabled
-      ? 'Shared demonstration payments are disabled unless Stellar Testnet and its canonical passphrase are configured.'
+      ? 'Configure Stellar Testnet and its canonical passphrase to enable demo payments.'
       : summary.reason,
   };
 };
