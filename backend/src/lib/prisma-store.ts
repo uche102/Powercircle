@@ -5,7 +5,7 @@ import { canUseListedCoverage, filterProvidersByLocation, normalizeServiceAreas 
 import {
   assertConfirmedPlanPrice, assertProviderPaymentEligibility, canTransitionPayment, paymentRequiresTransactionHash,
 } from './payment.js';
-import { isValidStellarAddress, normalizeStellarAmount, testnetDemoDestination } from './stellar.js';
+import { isValidStellarAddress, normalizeStellarAmount, providerTestnetDestination } from './stellar.js';
 import {
   assertQuoteNotExpired, convertNgNToXlm, DEFAULT_NETWORK_FEE_STROOPS,
 } from './quotes.js';
@@ -317,25 +317,77 @@ export class PrismaStore implements Store {
       await tx.auditLog.create({ data: { actorId: record.id, action: 'account.registered', detail: `${input.role} account ${record.email}` } });
       return userFromRecord(created);
     });
-    const isDuplicateEmail = (error: unknown) => Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'P2002');
+    const isDuplicateEmail = (error: unknown) => {
+      if (!error || typeof error !== 'object') return false;
+      const candidate = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
+      return candidate.code === 'P2002' || candidate.code === '23505' || candidate.meta?.code === '23505'
+        || (typeof candidate.message === 'string' && /unique constraint|duplicate key/i.test(candidate.message));
+    };
+    const createLegacyProviderAccount = async (): Promise<User> => {
+      if (!providerInput) throw new Error('Legacy signup fallback is only available for provider profiles.');
+      const userId = randomUUID();
+      const providerId = randomUUID();
+      const timestamp = new Date();
+      try {
+        await this.db.$transaction(async (tx: any) => {
+          const existing = await tx.user.findUnique({ where: { email: normalizedEmail }, select: { id: true } });
+          if (existing) throw new DomainError('An account with this email already exists.', 409);
+          // Deliberately use only the original production columns discovered in
+          // the legacy schema. This avoids requiring unapplied additive wallet,
+          // evidence, or chat migrations for a provider's initial signup.
+          await tx.$executeRaw`INSERT INTO "User" ("id", "name", "email", "passwordHash", "role", "createdAt")
+            VALUES (${userId}, ${input.name}, ${normalizedEmail}, ${input.passwordHash}, CAST(${roleToDb.provider} AS "Role"), ${timestamp})`;
+          await tx.$executeRaw`INSERT INTO "ProviderProfile" (
+              "id", "userId", "name", "description", "category", "regulatoryNote", "residential", "commercial",
+              "available", "stellarPublicKey", "createdAt", "updatedAt"
+            ) VALUES (
+              ${providerId}, ${userId}, ${providerInput.name}, ${providerInput.description},
+              CAST(${categoryToDb[providerInput.category]} AS "ProviderCategory"), ${providerInput.regulatoryNote},
+              ${providerInput.residential}, ${providerInput.commercial}, ${providerInput.available}, NULL, ${timestamp}, ${timestamp}
+            )`;
+          for (const area of inputServiceAreaRows(providerInput.serviceAreas)) {
+            await tx.$executeRaw`INSERT INTO "ProviderServiceArea" ("id", "providerId", "state", "city")
+              VALUES (${randomUUID()}, ${providerId}, ${area.state}, ${area.city})`;
+          }
+          await tx.$executeRaw`INSERT INTO "VerificationRecord" (
+              "id", "providerId", "status", "note", "documents", "reviewerId", "createdAt", "updatedAt"
+            ) VALUES (
+              ${randomUUID()}, ${providerId}, CAST('PENDING_VERIFICATION' AS "VerificationStatus"),
+              'Awaiting platform document review.', '[]'::jsonb, NULL, ${timestamp}, ${timestamp}
+            )`;
+          await tx.$executeRaw`INSERT INTO "AuditLog" ("id", "actorId", "action", "detail", "createdAt")
+            VALUES (${randomUUID()}, ${userId}, 'account.registered', ${`provider account ${normalizedEmail}`}, ${timestamp})`;
+        });
+      } catch (error) {
+        if (isDuplicateEmail(error)) throw new DomainError('An account with this email already exists.', 409);
+        throw error;
+      }
+      return {
+        id: userId, name: input.name, email: normalizedEmail, role: 'provider', providerId, providerIds: [providerId],
+        createdAt: timestamp.toISOString(),
+      };
+    };
     try {
       // The account, pending provider verification record, post-create lookup,
       // and audit record commit together. A downstream failure must not leave
       // an account behind while returning a 500 to the registering user.
       return await createAccount(true);
     } catch (error) {
-      if (providerInput?.contactPhone?.trim() && isMissingAdditiveSchema(error)) {
+      if (isDuplicateEmail(error)) throw new DomainError('An account with this email already exists.', 409);
+      if (!providerInput || !isMissingAdditiveSchema(error)) throw error;
+      if (providerInput.contactPhone?.trim()) {
         try {
           // The optional contact field is additive too; retry the full
-          // transaction without it only when the database rejects that schema.
+          // transaction without it when that column is absent.
           return await createAccount(false);
         } catch (retryError) {
           if (isDuplicateEmail(retryError)) throw new DomainError('An account with this email already exists.', 409);
-          throw retryError;
+          if (!isMissingAdditiveSchema(retryError)) throw retryError;
         }
       }
-      if (isDuplicateEmail(error)) throw new DomainError('An account with this email already exists.', 409);
-      throw error;
+      // Safe compatibility path for production databases that have not yet
+      // received newer additive migrations. It keeps all core rows atomic.
+      return createLegacyProviderAccount();
     }
   }
   async createProviderOwner(input: { name: string; passwordHash: string }): Promise<User> {
@@ -779,7 +831,7 @@ export class PrismaStore implements Store {
       quote = {
         ...converted, requestId: record.id, paymentType: 'request', planId: record.planId, planName: record.plan.name,
         consumerId: input.consumer.id, consumerProfileId: record.consumerId,
-        providerId: record.providerId, source: input.source, destination: testnetDemoDestination(),
+        providerId: record.providerId, source: input.source, destination: providerTestnetDestination(provider),
         amountNGN: record.plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -800,7 +852,7 @@ export class PrismaStore implements Store {
       quote = {
         ...converted, requestId: undefined, paymentType: 'direct', planId: plan.id, planName: plan.name,
         consumerId: input.consumer.id, consumerProfileId: consumer.id,
-        providerId: provider.id, source: input.source, destination: testnetDemoDestination(),
+        providerId: provider.id, source: input.source, destination: providerTestnetDestination(provider),
         amountNGN: plan.priceNGN,
         networkFee: formatStellarUnits(DEFAULT_NETWORK_FEE_STROOPS), networkFeeStroops: DEFAULT_NETWORK_FEE_STROOPS.toString(),
       };
@@ -822,12 +874,13 @@ export class PrismaStore implements Store {
   }
   async createStellarPayment(input: { consumer: User; requestId: string; source: string; amountAsset: string; quote?: PaymentQuote }): Promise<Payment> {
     const record = await this.payableRequest(input.consumer, input.requestId);
+    const provider = providerFromRecord(record.provider);
     const quote = input.quote ? await this.findStellarQuote(input.quote.quoteId) : await this.createStellarQuote(input);
     if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
     assertQuoteNotExpired(quote);
     if (quote.paymentType === 'direct' || quote.requestId !== record.id || quote.planId !== record.planId || quote.planName !== record.plan.name || quote.providerId !== record.providerId
       || quote.consumerId !== input.consumer.id || quote.consumerProfileId !== record.consumerId || quote.source !== input.source
-      || quote.destination !== testnetDemoDestination() || quote.amountNGN !== record.plan.priceNGN) {
+      || quote.destination !== providerTestnetDestination(provider) || quote.amountNGN !== record.plan.priceNGN) {
       throw new DomainError('The quote does not match the selected request, plan, consumer, or provider destination.', 409);
     }
     const existing = await this.db.payment.findUnique({ where: { stellarQuoteId: quote.quoteId } });
@@ -850,7 +903,26 @@ export class PrismaStore implements Store {
   }
   async createDirectStellarPayment(input: { consumer: User; providerId: string; source: string; amountAsset?: string; planId?: string; quote?: PaymentQuote }): Promise<Payment> {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create direct payments.', 403);
-    if (!input.quote) throw new DomainError('A backend NGN quotation is required before preparing a direct payment.', 409);
+    if (!input.quote) {
+      const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, select: { id: true, stellarPublicKey: true, stellarNetwork: true, stellarWalletVerified: true } });
+      if (!provider) throw new DomainError('Provider not found.', 404);
+      if (!isValidStellarAddress(input.source)) throw new DomainError('Consumer source is not a valid Stellar public address.', 400);
+      const amount = normalizeStellarAmount(input.amountAsset ?? '');
+      const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
+      if (!consumer) throw new DomainError('Consumer profile not found.', 404);
+      const paymentId = `pay-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+      await this.db.payment.create({ data: {
+        id: paymentId, requestId: null, planId: null, planName: null, paymentType: 'direct',
+        consumerId: consumer.id, providerId: provider.id, amountNGN: null, asset: 'XLM', amountAsset: amount,
+        status: 'PENDING', network: 'testnet', demo: false,
+        stellarSource: input.source, stellarDestination: providerTestnetDestination({
+          stellarPublicKey: provider.stellarPublicKey ?? undefined, stellarNetwork: provider.stellarNetwork ?? undefined,
+          stellarWalletVerified: provider.stellarWalletVerified,
+        }), stellarMemo: `PC-${paymentId}`,
+      } });
+      const payment = await this.db.payment.findUnique({ where: { id: paymentId }, include: paymentInclude });
+      return paymentFromRecord(payment);
+    }
     const quote = await this.findStellarQuote(input.quote.quoteId);
     if (!quote) throw new DomainError('The original quotation could not be found. Prepare a new quote.', 409);
     assertQuoteNotExpired(quote);
@@ -870,7 +942,7 @@ export class PrismaStore implements Store {
     const consumer = await this.db.consumerProfile.findUnique({ where: { userId: input.consumer.id } });
     if (!consumer) throw new DomainError('Consumer profile not found.', 404);
     if (quote.consumerId !== input.consumer.id || quote.consumerProfileId !== consumer.id || quote.source !== input.source || quote.providerId !== provider.id
-      || quote.destination !== testnetDemoDestination() || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
+      || quote.destination !== providerTestnetDestination(provider) || quote.planName !== plan.name || quote.amountNGN !== plan.priceNGN) {
       throw new DomainError('The quote does not match the selected plan, consumer, source, or provider destination.', 409);
     }
     if (input.amountAsset && normalizeStellarAmount(input.amountAsset) !== normalizeStellarAmount(quote.amountXlm)) {

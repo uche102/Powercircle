@@ -128,10 +128,13 @@ describe('PostgreSQL authentication routes', () => {
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     }));
     const baseUrl = await startApi(postgres);
-    const signupInfo = await fetch(`${baseUrl}/auth/register`);
-    expect(signupInfo.status).toBe(405);
-    expect(signupInfo.headers.get('allow')).toBe('POST');
-    expect((await signupInfo.json()).error).toContain('no existing account is required');
+    const originalCorsOrigin = process.env.CORS_ORIGIN;
+    process.env.CORS_ORIGIN = 'https://powercircle.example,https://preview.powercircle.example';
+    const signupPage = await fetch(`${baseUrl}/auth/register`, { redirect: 'manual' });
+    if (originalCorsOrigin === undefined) delete process.env.CORS_ORIGIN;
+    else process.env.CORS_ORIGIN = originalCorsOrigin;
+    expect(signupPage.status).toBe(302);
+    expect(signupPage.headers.get('location')).toBe('https://powercircle.example/register');
     const consumerResponse = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'DB Consumer', email: 'consumer@postgres.example', password: 'secure consumer password', role: 'consumer', state: 'Lagos', city: 'Ikeja' }),

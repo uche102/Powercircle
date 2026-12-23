@@ -90,7 +90,7 @@ export const stellarPrepareSchema = z.object({
   providerId: z.string().min(1).optional(),
   planId: z.string().min(1).optional(),
   source: stellarAddress,
-  // The backend always derives the XLM amount from a persisted NGN quote.
+  // Plan payments are quote-bound; wallet transfers accept a consumer-chosen Testnet XLM amount.
   amountAsset: stellarAmount.optional(),
   quoteId: z.string().min(1).max(100).optional(),
   paymentId: z.string().min(1).optional(),
@@ -100,11 +100,11 @@ export const stellarPrepareSchema = z.object({
   if (Boolean(value.requestId) === Boolean(value.providerId)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide exactly one of requestId or providerId.' });
   }
-  if (value.providerId && !value.planId) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct Testnet payment requires a selected plan.' });
+  if (value.providerId && value.planId && !value.quoteId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A plan payment requires a backend NGN quotation.' });
   }
-  if (value.providerId && !value.quoteId) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A direct Testnet payment requires a backend NGN quotation.' });
+  if (value.providerId && !value.planId && (value.quoteId || !value.amountAsset)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A wallet transfer requires an XLM amount and cannot include a plan quote.' });
   }
   if (value.requestId && value.planId) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Request payments cannot include a direct plan selection.' });

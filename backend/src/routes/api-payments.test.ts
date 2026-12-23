@@ -149,6 +149,64 @@ describe('payment API submission boundary (mocked network)', () => {
     expect((await f.store.listPayments(f.consumer)).map((item) => item.id).sort()).toEqual(paymentIdsBefore);
   });
 
+  it('prepares and submits a consumer-chosen XLM transfer for an unavailable unpriced provider listing', async () => {
+    const f = await fixture();
+    const createdProvider = await f.store.createUser({
+      name: 'Unpriced Pending Provider', email: 'pending-transfer@example.test', passwordHash: 'test', role: 'provider',
+      provider: {
+        name: 'Unpriced Pending Provider', description: 'A pending provider listing with no plan or price.', category: 'Solar',
+        serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: true,
+        available: false, regulatoryNote: 'Pending verification; this is a Testnet transfer demonstration only.',
+      },
+    });
+    let provider = (await f.store.getProviderByUser(createdProvider.id))!;
+    expect(provider.available).toBe(false);
+    expect(provider.plans).toHaveLength(0);
+    const configuredRecipient = Keypair.random().publicKey();
+    provider = await f.store.updateProviderWallet({ providerId: provider.id, actor: createdProvider, stellarPublicKey: configuredRecipient, stellarNetwork: 'testnet' });
+    const amount = '0.75';
+    let signedEnvelope = '';
+    let preparedHash = '';
+    prepareMock.mockImplementation(async (payment) => {
+      const transaction = new TransactionBuilder(new Account(f.source.publicKey(), '1'), { fee: '100', networkPassphrase: Networks.TESTNET })
+        .addOperation(Operation.payment({ destination: payment.stellarDestination!, asset: Asset.native(), amount: payment.amountAsset }))
+        .addMemo(Memo.text(payment.stellarMemo!)).setTimeout(300).build();
+      const unsignedXdr = transaction.toXDR();
+      const txHash = stellarTransactionHash(transaction);
+      preparedHash = txHash;
+      transaction.sign(f.source);
+      signedEnvelope = transaction.toXDR();
+      return {
+        paymentId: payment.id, unsignedXdr, txHash,
+        network: 'testnet', networkPassphrase: Networks.TESTNET, destination: payment.stellarDestination!,
+        source: payment.stellarSource!, asset: 'XLM', amount: payment.amountAsset, memo: payment.stellarMemo!,
+        networkFee: '0.0000100', networkFeeStroops: '100',
+      };
+    });
+    submitMock.mockImplementation(async () => ({ status: 'Verified', txHash: preparedHash, ledger: 456, message: 'Testnet transfer independently checked.' }));
+
+    const preparedResponse = await fetch(`${f.baseUrl}/payments/stellar/prepare`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ providerId: provider.id, source: f.source.publicKey(), amountAsset: amount }),
+    });
+    expect(preparedResponse.status).toBe(200);
+    const prepared = await preparedResponse.json();
+    expect(prepared.payment).toMatchObject({
+      providerId: provider.id, paymentType: 'direct', amountNGN: null,
+      amountAsset: '0.7500000', stellarDestination: configuredRecipient,
+    });
+    expect(prepared.payment).not.toHaveProperty('planId');
+    expect(prepared.destination).toBe(configuredRecipient);
+
+    const submitted = await fetch(`${f.baseUrl}/payments/${prepared.paymentId}/stellar/submit`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ signedXdr: signedEnvelope }),
+    });
+    expect(submitted.status, await submitted.clone().text()).toBe(200);
+    const body = await submitted.json();
+    expect(body.payment).toMatchObject({ providerId: provider.id, amountAsset: '0.7500000', amountNGN: null, status: 'Verified' });
+  });
+
   it('prepares, signs, submits and persists a quoted direct plan payment without a request', async () => {
     const f = await fixture();
     const planId = 'demo-plan-greengrid-monthly';
@@ -280,7 +338,7 @@ describe('payment API submission boundary (mocked network)', () => {
     expect(submitMock).not.toHaveBeenCalled();
   });
 
-  it('keeps the shared destination stable when a provider wallet rotates', async () => {
+  it('rejects a prepared transfer if the configured provider wallet rotates before submission', async () => {
     const f = await fixture();
     const planId = 'demo-plan-greengrid-monthly';
     const quote = await f.store.createStellarQuote({ consumer: f.consumer, providerId: f.payment.providerId, planId, source: f.source.publicKey() });
@@ -300,17 +358,17 @@ describe('payment API submission boundary (mocked network)', () => {
     const response = await fetch(`${f.baseUrl}/payments/${direct.id}/stellar/submit`, {
       method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ signedXdr: transaction.toXDR() }),
     });
-    expect(response.status).toBe(200);
-    expect(submitMock).toHaveBeenCalledOnce();
-    expect((await f.store.listPayments(f.consumer)).find((item) => item.id === direct.id)?.status).toBe('Verified');
+    expect(response.status).toBe(409);
+    expect(submitMock).not.toHaveBeenCalled();
+    expect((await f.store.listPayments(f.consumer)).find((item) => item.id === direct.id)?.status).toBe('Pending');
   });
 
   it('allows the shared recipient without provider wallets but rejects malformed wallet updates through the API', async () => {
     const f = await fixture();
     const planId = 'demo-plan-greengrid-monthly';
-    const quote = await f.store.createStellarQuote({ consumer: f.consumer, providerId: f.payment.providerId, planId, source: f.source.publicKey() });
     const actor = (await f.store.findUserById('demo-user-greengrid'))!;
     await f.store.updateProviderWallet({ userId: 'demo-user-greengrid', actor, stellarPublicKey: '', stellarNetwork: 'testnet' });
+    const quote = await f.store.createStellarQuote({ consumer: f.consumer, providerId: f.payment.providerId, planId, source: f.source.publicKey() });
     const response = await fetch(`${f.baseUrl}/payments/stellar/prepare`, {
       method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ providerId: f.payment.providerId, planId, quoteId: quote.quoteId, source: f.source.publicKey() }),
