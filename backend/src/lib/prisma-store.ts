@@ -523,29 +523,72 @@ export class PrismaStore implements Store {
     }
   }
   async updateProvider(userId: string, input: ProviderInput, providerId?: string): Promise<Provider> {
-    const existing = await this.db.providerProfile.findFirst({
-      where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
-    });
-    if (!existing) throw new DomainError('Provider profile not found.', 404);
-    const operations = [
-      this.db.providerProfile.update({ where: { id: existing.id }, data: {
-        name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
-        ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone.trim() || null } : {}),
-        residential: input.residential, commercial: input.commercial, available: existing.providerAccountId ? false : input.available,
-        headquartersState: input.headquartersState || null, headquartersCity: input.headquartersCity || null,
-        headquartersAddress: input.headquartersAddress || null, headquartersSourceUrl: input.headquartersSourceUrl || null,
-        headquartersCheckedAt: input.headquartersCheckedAt ? new Date(input.headquartersCheckedAt) : null,
-      } }),
-      this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
-      this.db.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) }),
-    ];
-    if (input.evidence !== undefined) {
-      operations.push(
-        this.db.providerProjectEvidence.deleteMany({ where: { providerId: existing.id } }),
-        this.db.providerProjectEvidence.createMany({ data: inputEvidenceRows(input.evidence).map((row) => ({ ...row, providerId: existing.id })) }),
-      );
+    const providerWhere = { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] };
+    let existing: any;
+    let legacyLookup = false;
+    try {
+      existing = await this.db.providerProfile.findFirst({ where: providerWhere });
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      // Production may still have the original one-owner profile schema. In
+      // that shape, resolve only a profile directly linked to this user; never
+      // claim a listing through a missing shared-account relation.
+      legacyLookup = true;
+      existing = await this.db.providerProfile.findFirst({
+        where: { ...(providerId ? { id: providerId } : {}), userId }, select: legacyProviderSelect,
+      });
     }
-    await this.db.$transaction(operations);
+    if (!existing) throw new DomainError('Provider profile not found.', 404);
+    const baseProfileData = {
+      name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
+      residential: input.residential, commercial: input.commercial, available: existing.providerAccountId ? false : input.available,
+    };
+    const writeLegacyProfile = async (includeContactPhone: boolean) => {
+      const data = {
+        ...baseProfileData,
+        ...(includeContactPhone && input.contactPhone !== undefined ? { contactPhone: input.contactPhone.trim() || null } : {}),
+      };
+      await this.db.$transaction([
+        this.db.providerProfile.update({ where: { id: existing.id }, data }),
+        this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
+        this.db.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) }),
+      ]);
+    };
+    if (legacyLookup) {
+      try { await writeLegacyProfile(true); }
+      catch (error) {
+        if (!isMissingAdditiveSchema(error) || input.contactPhone === undefined) throw error;
+        // Contact phone was added after the baseline profile columns.
+        await writeLegacyProfile(false);
+      }
+    } else {
+      const operations = [
+        this.db.providerProfile.update({ where: { id: existing.id }, data: {
+          ...baseProfileData,
+          ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone.trim() || null } : {}),
+          headquartersState: input.headquartersState || null, headquartersCity: input.headquartersCity || null,
+          headquartersAddress: input.headquartersAddress || null, headquartersSourceUrl: input.headquartersSourceUrl || null,
+          headquartersCheckedAt: input.headquartersCheckedAt ? new Date(input.headquartersCheckedAt) : null,
+        } }),
+        this.db.providerServiceArea.deleteMany({ where: { providerId: existing.id } }),
+        this.db.providerServiceArea.createMany({ data: inputServiceAreaRows(input.serviceAreas).map((row) => ({ ...row, providerId: existing.id })) }),
+      ];
+      if (input.evidence !== undefined) {
+        operations.push(
+          this.db.providerProjectEvidence.deleteMany({ where: { providerId: existing.id } }),
+          this.db.providerProjectEvidence.createMany({ data: inputEvidenceRows(input.evidence).map((row) => ({ ...row, providerId: existing.id })) }),
+        );
+      }
+      try { await this.db.$transaction(operations); }
+      catch (error) {
+        if (!isMissingAdditiveSchema(error)) throw error;
+        try { await writeLegacyProfile(true); }
+        catch (legacyError) {
+          if (!isMissingAdditiveSchema(legacyError) || input.contactPhone === undefined) throw legacyError;
+          await writeLegacyProfile(false);
+        }
+      }
+    }
     return (await this.getProvider(existing.id))!;
   }
   async updateProviderWallet(input: { userId?: string; providerId?: string; actor: User; stellarPublicKey?: string; stellarNetwork?: string }): Promise<Provider> {
