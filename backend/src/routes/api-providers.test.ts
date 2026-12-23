@@ -98,6 +98,51 @@ afterEach(async () => {
   server = undefined;
 });
 
+describe('provider dashboard legacy-schema API integration', () => {
+  it('serves listings, dashboard, profile, and verification for a directly owned provider when additive tables are absent', async () => {
+    const schemaDrift = Object.assign(new Error('column ProviderProfile.providerAccountId does not exist'), { code: 'P2022' });
+    const profile = {
+      id: 'provider-new', userId: 'provider-user', name: 'New Provider', description: 'Provider listing.', category: 'SOLAR',
+      verification: 'PENDING_VERIFICATION', regulatoryNote: 'Awaiting platform review.', residential: true, commercial: false,
+      available: false, stellarPublicKey: null, createdAt, updatedAt: createdAt, serviceAreas: [], services: [], reviews: [],
+    };
+    const providerProfile = {
+      findMany: vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValue([profile]),
+      findFirst: vi.fn().mockRejectedValueOnce(schemaDrift).mockResolvedValue(profile),
+    };
+    const store = new PrismaStore({ providerProfile, verificationRecord: { findMany: vi.fn().mockResolvedValue([]) } });
+    const providerUser = {
+      id: 'provider-user', name: 'Provider Owner', email: 'provider@example.test', role: 'provider' as const,
+      providerId: 'provider-new', providerIds: ['provider-new'], createdAt: createdAt.toISOString(),
+    };
+    vi.spyOn(store, 'findUserById').mockResolvedValue(providerUser);
+    vi.spyOn(store, 'listRequests').mockResolvedValue([]);
+    vi.spyOn(store, 'listSubscriptions').mockResolvedValue([]);
+    vi.spyOn(store, 'listPayments').mockResolvedValue([]);
+    const base = await startApi(store);
+    const headers = { authorization: `Bearer ${signSession(providerUser)}` };
+
+    const listingsResponse = await fetch(`${base}/provider/listings`, { headers });
+    expect(listingsResponse.status).toBe(200);
+    expect((await listingsResponse.json()).providers.map((item: { id: string }) => item.id)).toEqual(['provider-new']);
+
+    const dashboardResponse = await fetch(`${base}/dashboard`, { headers });
+    expect(dashboardResponse.status).toBe(200);
+    expect((await dashboardResponse.json()).provider.id).toBe('provider-new');
+
+    const profileResponse = await fetch(`${base}/provider/me`, { headers });
+    expect(profileResponse.status).toBe(200);
+    expect((await profileResponse.json()).provider.id).toBe('provider-new');
+
+    const verificationResponse = await fetch(`${base}/provider/me/verification`, { headers });
+    expect(verificationResponse.status).toBe(200);
+    expect((await verificationResponse.json()).records).toEqual([]);
+
+    expect(providerProfile.findMany.mock.calls[1][0].where).toEqual({ userId: 'provider-user' });
+    expect(providerProfile.findFirst.mock.calls[1][0].where).toEqual({ userId: 'provider-user' });
+  });
+});
+
 describe('PostgreSQL authentication routes', () => {
   it('registers and signs in consumers and providers with hashed passwords; restricts demo and admin registration', async () => {
     const records: any[] = [];
