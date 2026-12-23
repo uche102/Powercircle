@@ -40,8 +40,35 @@ const paymentFromDb = { PENDING: 'Pending', SUBMITTED: 'Submitted', VERIFICATION
 const iso = (value: Date | string) => value instanceof Date ? value.toISOString() : value;
 const jsonArray = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
 const providerInclude = { user: true, providerAccount: { select: { id: true, ownerUserId: true } }, serviceAreas: true, evidence: true, services: { include: { plans: true } }, reviews: true } as const;
-const requestInclude = { consumer: { include: { user: true } }, provider: { include: { user: true } }, plan: true } as const;
-const paymentInclude = { consumer: { include: { user: true } }, provider: { include: { serviceAreas: true } }, request: { include: { plan: true } }, plan: true, stellar: true, soroban: true } as const;
+// Consumer-facing reads can fall back to this pre-evidence/pre-shared-account
+// shape while production finishes its additive migrations. Every selected
+// column and relation exists in the original application schema.
+const legacyProviderSelect = {
+  id: true, userId: true, name: true, description: true, category: true, verification: true, regulatoryNote: true,
+  residential: true, commercial: true, available: true, stellarPublicKey: true, createdAt: true, updatedAt: true,
+  serviceAreas: true, services: { include: { plans: true } }, reviews: true,
+} as const;
+const requestInclude = {
+  consumer: { select: { userId: true, user: { select: { name: true } } } },
+  provider: { select: { id: true, name: true, available: true, verification: true, stellarPublicKey: true } },
+  plan: true,
+} as const;
+const paymentInclude = {
+  consumer: { select: { userId: true } },
+  provider: { select: {
+    id: true, userId: true, name: true, category: true, verification: true, regulatoryNote: true,
+    residential: true, commercial: true, available: true, stellarPublicKey: true, createdAt: true, updatedAt: true,
+    serviceAreas: true,
+  } },
+  request: { include: { plan: true } }, plan: true, stellar: true, soroban: true,
+} as const;
+function isMissingAdditiveSchema(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  if (candidate.code === 'P2021' || candidate.code === 'P2022') return true;
+  return typeof candidate.message === 'string'
+    && /(?:relation|table|column) .+ does not exist|unknown (?:table|column)/i.test(candidate.message);
+}
 // Authentication only needs stable identity/profile fields. Do not include the
 // whole ProviderProfile model here: that can select columns from additive
 // provider-evidence migrations that are not yet deployed on every database.
@@ -327,7 +354,13 @@ export class PrismaStore implements Store {
     return (await this.findUserById(userId))!;
   }
   async listProviders(filters: ProviderFilters = {}): Promise<Provider[]> {
-    const records = await this.db.providerProfile.findMany({ include: providerInclude, orderBy: { createdAt: 'desc' } });
+    let records: any[];
+    try {
+      records = await this.db.providerProfile.findMany({ include: providerInclude, orderBy: { createdAt: 'desc' } });
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      records = await this.db.providerProfile.findMany({ select: legacyProviderSelect, orderBy: { createdAt: 'desc' } });
+    }
     let providers: Provider[] = filterProvidersByLocation(records.map((record: any) => providerFromRecord(record)), filters);
     if (filters.category) providers = providers.filter((provider) => provider.category === filters.category);
     if (filters.availability === 'available') providers = providers.filter((provider) => provider.available);
@@ -338,7 +371,13 @@ export class PrismaStore implements Store {
     return providers;
   }
   async getProvider(providerId: string): Promise<Provider | undefined> {
-    const record = await this.db.providerProfile.findUnique({ where: { id: providerId }, include: providerInclude });
+    let record: any;
+    try {
+      record = await this.db.providerProfile.findUnique({ where: { id: providerId }, include: providerInclude });
+    } catch (error) {
+      if (!isMissingAdditiveSchema(error)) throw error;
+      record = await this.db.providerProfile.findUnique({ where: { id: providerId }, select: legacyProviderSelect });
+    }
     return record ? providerFromRecord(record) : undefined;
   }
   async getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined> {
@@ -480,7 +519,7 @@ export class PrismaStore implements Store {
     const where = user.role === 'consumer' ? { consumer: { userId: user.id } }
       : user.role === 'provider' ? providerIds.length ? { providerId: { in: providerIds } }
         : { provider: { providerAccount: { ownerUserId: user.id } } } : {};
-    const records = await this.db.subscription.findMany({ where, include: { consumer: { include: { user: true } }, provider: true, plan: true }, orderBy: { startedAt: 'desc' } });
+    const records = await this.db.subscription.findMany({ where, include: { consumer: { include: { user: true } }, plan: true }, orderBy: { startedAt: 'desc' } });
     return records.map((record: any) => ({ id: record.id, requestId: record.requestId, consumerId: record.consumer.userId, providerId: record.providerId, planName: record.plan.name, status: record.status === 'ACTIVE' ? 'Active' : record.status === 'PAUSED' ? 'Paused' : 'Ended', startedAt: iso(record.startedAt) }));
   }
   async updateSubscription(subscriptionId: string, status: Subscription['status'], actor: User): Promise<Subscription> {
