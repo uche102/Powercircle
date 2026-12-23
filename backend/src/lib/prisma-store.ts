@@ -11,7 +11,7 @@ import {
 } from './quotes.js';
 import { formatStellarUnits } from './xlm.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, ConsumerWalletConnection, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, RequestMessage, ConsumerWalletConnection, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, ProviderProjectEvidenceInput, RequestStatus, Review,
   Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
   VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
@@ -145,6 +145,7 @@ function providerFromRecord(record: any): Provider {
   return {
     id: record.id, userId: record.userId ?? record.providerAccount?.ownerUserId ?? '', name: record.name, description: record.description,
     category: categoryFromDb[record.category as keyof typeof categoryFromDb],
+    contactPhone: record.contactPhone ?? undefined,
     verification: verificationFromDb[record.verification as keyof typeof verificationFromDb], regulatoryNote: record.regulatoryNote,
     serviceAreas: [...areas.entries()].map(([state, cities]) => ({ state, cities: [...cities] })), evidence, services, plans,
     requirements: [...new Set(services.flatMap((service) => service.requirements))], residential: record.residential,
@@ -173,6 +174,12 @@ function requestFromRecord(record: any): ConnectionRequest {
       && record.provider?.stellarWalletCheckedAt && record.provider?.stellarPublicKey && isValidStellarAddress(record.provider.stellarPublicKey)),
     testnetDemo: record.provider ? isTestnetDemoProviderRecord(record.provider) : undefined,
     note: record.note ?? undefined, createdAt: iso(record.createdAt), updatedAt: iso(record.updatedAt),
+  };
+}
+function requestMessageFromRecord(record: any): RequestMessage {
+  return {
+    id: record.id, requestId: record.requestId, senderId: record.senderUserId,
+    senderName: record.sender?.name ?? 'Participant', body: record.body, createdAt: iso(record.createdAt),
   };
 }
 function sorobanFromRecord(record: any): SorobanRecord | undefined {
@@ -244,6 +251,24 @@ export class PrismaStore implements Store {
     }));
   }
 
+  private async requestForParticipant(requestId: string, actor: User): Promise<any> {
+    const request = await this.db.connectionRequest.findUnique({
+      where: { id: requestId },
+      select: { id: true, status: true, providerId: true, consumer: { select: { userId: true } }, provider: { select: { userId: true } } },
+    });
+    if (!request) throw new DomainError('Request not found.', 404);
+    let allowed = actor.role === 'consumer' && request.consumer.userId === actor.id;
+    if (actor.role === 'provider') {
+      allowed = request.provider.userId === actor.id;
+      if (!allowed) {
+        try { allowed = await this.ownsSharedProviderListing(actor.id, request.providerId); }
+        catch (error) { if (!isMissingAdditiveSchema(error)) throw error; }
+      }
+    }
+    if (!allowed) throw new DomainError('You cannot access this request conversation.', 403);
+    return request;
+  }
+
   async findUserByEmail(email: string): Promise<AuthUser | undefined> {
     const normalizedEmail = email.trim().toLowerCase();
     const record = await this.db.user.findUnique({ where: { email: normalizedEmail }, select: authUserSelect });
@@ -261,6 +286,7 @@ export class PrismaStore implements Store {
       consumerProfile: input.role === 'consumer' ? { create: { state: input.state!, city: input.city! } } : undefined,
       providerProfile: input.role === 'provider' && input.provider ? { create: {
         name: input.provider.name, description: input.provider.description, category: categoryToDb[input.provider.category],
+        ...(input.provider.contactPhone?.trim() ? { contactPhone: input.provider.contactPhone.trim() } : {}),
         regulatoryNote: input.provider.regulatoryNote, residential: input.provider.residential, commercial: input.provider.commercial,
         available: input.provider.available,
         // Registration cannot authorize a receiving wallet. Use the dedicated
@@ -380,6 +406,15 @@ export class PrismaStore implements Store {
     }
     return record ? providerFromRecord(record) : undefined;
   }
+  async getProviderContactPhone(providerId: string): Promise<string | undefined> {
+    try {
+      const record = await this.db.providerProfile.findUnique({ where: { id: providerId }, select: { contactPhone: true } });
+      return record?.contactPhone?.trim() || undefined;
+    } catch (error) {
+      if (isMissingAdditiveSchema(error)) return undefined;
+      throw error;
+    }
+  }
   async getProviderByUser(userId: string, providerId?: string): Promise<Provider | undefined> {
     const record = await this.db.providerProfile.findFirst({
       where: { ...(providerId ? { id: providerId } : {}), OR: [{ userId }, { providerAccount: { ownerUserId: userId } }] },
@@ -395,6 +430,7 @@ export class PrismaStore implements Store {
     const operations = [
       this.db.providerProfile.update({ where: { id: existing.id }, data: {
         name: input.name, description: input.description, category: categoryToDb[input.category], regulatoryNote: input.regulatoryNote,
+        ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone.trim() || null } : {}),
         residential: input.residential, commercial: input.commercial, available: existing.providerAccountId ? false : input.available,
         headquartersState: input.headquartersState || null, headquartersCity: input.headquartersCity || null,
         headquartersAddress: input.headquartersAddress || null, headquartersSourceUrl: input.headquartersSourceUrl || null,
@@ -513,6 +549,32 @@ export class PrismaStore implements Store {
     if (status === 'Completed' || status === 'Cancelled') await this.db.subscription.updateMany({ where: { requestId }, data: { status: 'ENDED', endedAt: new Date() } });
     await this.addAudit(actor, 'request.status_changed', `${requestId} → ${status}`);
     return (await this.listRequests(actor)).find((item) => item.id === requestId) ?? { ...request, status };
+  }
+  async listRequestMessages(requestId: string, actor: User): Promise<RequestMessage[]> {
+    await this.requestForParticipant(requestId, actor);
+    try {
+      const records = await this.db.connectionMessage.findMany({
+        where: { requestId }, include: { sender: { select: { name: true } } }, orderBy: { createdAt: 'asc' },
+      });
+      return records.map(requestMessageFromRecord);
+    } catch (error) {
+      if (isMissingAdditiveSchema(error)) throw new DomainError('In-app chat is not enabled until its database update is applied.', 503);
+      throw error;
+    }
+  }
+  async sendRequestMessage(input: { requestId: string; actor: User; body: string }): Promise<RequestMessage> {
+    const request = await this.requestForParticipant(input.requestId, input.actor);
+    if (['REJECTED', 'COMPLETED', 'CANCELLED'].includes(request.status)) throw new DomainError('This request conversation is closed.', 409);
+    try {
+      const record = await this.db.connectionMessage.create({
+        data: { requestId: input.requestId, senderUserId: input.actor.id, body: input.body.trim() },
+        include: { sender: { select: { name: true } } },
+      });
+      return requestMessageFromRecord(record);
+    } catch (error) {
+      if (isMissingAdditiveSchema(error)) throw new DomainError('In-app chat is not enabled until its database update is applied.', 503);
+      throw error;
+    }
   }
   async listSubscriptions(user: User): Promise<Subscription[]> {
     const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];

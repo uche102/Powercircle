@@ -51,7 +51,7 @@ export interface ProviderProjectEvidence {
 export interface Plan { id: string; name: string; priceNGN: number; unit: string; billing: 'Monthly' | 'Prepaid' | 'One-time'; description: string; }
 export interface Service { id: string; name: string; description: string; category: ProviderCategory; residential: boolean; commercial: boolean; available: boolean; requirements: string[]; plans: Plan[]; }
 export interface Provider {
-  id: string; userId: string; name: string; description: string; category: ProviderCategory;
+  id: string; userId: string; name: string; description: string; category: ProviderCategory; contactPhone?: string;
   verification: VerificationStatus; regulatoryNote: string;
   serviceAreas: ServiceArea[]; evidence?: ProviderProjectEvidence[]; services: Service[]; plans: Plan[]; requirements: string[];
   residential: boolean; commercial: boolean; available: boolean; stellarPublicKey?: string;
@@ -75,6 +75,7 @@ export interface ConnectionRequest {
   testnetDemo?: boolean;
 }
 export interface Subscription { id: string; requestId: string; consumerId: string; providerId: string; planName: string; status: 'Active' | 'Paused' | 'Ended'; startedAt: string; }
+export interface RequestMessage { id: string; requestId: string; senderId: string; senderName: string; body: string; createdAt: string; }
 export interface PaymentQuote {
   quoteId: string; requestId?: string; paymentType?: 'request' | 'direct'; planId: string; planName: string;
   consumerId: string; providerId: string; source: string; destination: string;

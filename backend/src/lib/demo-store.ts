@@ -12,7 +12,7 @@ import {
 } from './quotes.js';
 import { formatStellarUnits } from './xlm.js';
 import type {
-  AuditEntry, AuthUser, Complaint, ConnectionRequest, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
+  AuditEntry, AuthUser, Complaint, ConnectionRequest, RequestMessage, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   ConsumerWalletConnection, Provider, ProviderFilters, ProviderInput, ProviderProjectEvidence, ProviderProjectEvidenceInput, RequestStatus, Review, Service, ServiceInput,
   Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
   SorobanPaymentStatus, SorobanRecord,
@@ -48,6 +48,7 @@ export class DemoStore implements Store {
   private users = new Map<string, StoredUser>();
   private providers = new Map<string, Provider>();
   private requests = new Map<string, ConnectionRequest>();
+  private requestMessages = new Map<string, RequestMessage[]>();
   private subscriptions = new Map<string, Subscription>();
   private payments = new Map<string, Payment>();
   private quotes = new Map<string, PaymentQuote>();
@@ -169,6 +170,9 @@ export class DemoStore implements Store {
   async getProvider(providerId: string): Promise<Provider | undefined> {
     const provider = this.providers.get(providerId);
     return provider ? clone(provider) : undefined;
+  }
+  async getProviderContactPhone(providerId: string): Promise<string | undefined> {
+    return this.providers.get(providerId)?.contactPhone;
   }
   async getProviderByUser(userId: string): Promise<Provider | undefined> {
     const provider = [...this.providers.values()].find((item) => item.userId === userId);
@@ -294,6 +298,31 @@ export class DemoStore implements Store {
     if ((status === 'Completed' || status === 'Cancelled') && subscription) subscription.status = 'Ended';
     await this.addAudit(actor, 'request.status_changed', `${request.id} → ${status}`);
     return clone(this.withProviderPrerequisites(request));
+  }
+  private canAccessRequest(request: ConnectionRequest, actor: User): boolean {
+    if (actor.role === 'consumer') return request.consumerId === actor.id;
+    if (actor.role === 'provider') {
+      return request.providerId === actor.providerId || Boolean(actor.providerIds?.includes(request.providerId));
+    }
+    return false;
+  }
+  async listRequestMessages(requestId: string, actor: User): Promise<RequestMessage[]> {
+    const request = this.requests.get(requestId);
+    if (!request) throw new DomainError('Request not found.', 404);
+    if (!this.canAccessRequest(request, actor)) throw new DomainError('You cannot access this request conversation.', 403);
+    return clone(this.requestMessages.get(requestId) ?? []);
+  }
+  async sendRequestMessage(input: { requestId: string; actor: User; body: string }): Promise<RequestMessage> {
+    const request = this.requests.get(input.requestId);
+    if (!request) throw new DomainError('Request not found.', 404);
+    if (!this.canAccessRequest(request, input.actor)) throw new DomainError('You cannot access this request conversation.', 403);
+    if (['Rejected', 'Completed', 'Cancelled'].includes(request.status)) throw new DomainError('This request conversation is closed.', 409);
+    const message: RequestMessage = {
+      id: id('message'), requestId: request.id, senderId: input.actor.id, senderName: input.actor.name,
+      body: input.body.trim(), createdAt: now(),
+    };
+    this.requestMessages.set(request.id, [...(this.requestMessages.get(request.id) ?? []), message]);
+    return clone(message);
   }
   async listSubscriptions(user: User): Promise<Subscription[]> {
     let result = [...this.subscriptions.values()];

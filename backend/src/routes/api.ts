@@ -26,7 +26,7 @@ import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, providerWalletSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
   sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
-  providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, parse,
+  providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, requestMessageSchema, parse,
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
@@ -40,12 +40,13 @@ const providerPayload = (provider: Provider): Provider => {
   const summary = paymentEligibilitySummary(provider, true);
   const eligible = stellarConfig.enabled && summary.eligible;
   return {
-    ...provider, paymentEligible: eligible,
+    ...provider, contactPhone: undefined, paymentEligible: eligible,
     paymentEligibilityReason: !stellarConfig.enabled
       ? 'Configure Stellar Testnet and its canonical passphrase to enable demo payments.'
       : summary.reason,
   };
 };
+const providerOwnerPayload = (provider: Provider): Provider => ({ ...providerPayload(provider), contactPhone: provider.contactPhone });
 
 function stellarPayload(payment: Payment, outcome: StellarPaymentOutcome) {
   return {
@@ -279,6 +280,12 @@ export function createApiRouter(store: Store): Router {
   }));
 
   authRouter.get('/auth/me', (req, res) => res.json({ user: userOf(req) }));
+  authRouter.get('/providers/:id/contact', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const provider = await store.getProvider(req.params.id);
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    const phoneNumber = await store.getProviderContactPhone(provider.id);
+    res.json({ phoneNumber });
+  }));
   authRouter.get('/wallets', requireRole('consumer'), asyncHandler(async (req, res) => {
     res.json({ wallets: await store.listConsumerWallets(userOf(req).id) });
   }));
@@ -322,6 +329,13 @@ export function createApiRouter(store: Store): Router {
     res.status(201).json({ request: await store.createRequest({ consumer: userOf(req), ...input }) });
   }));
   authRouter.get('/requests', asyncHandler(async (req, res) => res.json({ requests: await store.listRequests(userOf(req)) })));
+  authRouter.get('/requests/:id/messages', requireRole('consumer', 'provider'), asyncHandler(async (req, res) => {
+    res.json({ messages: await store.listRequestMessages(req.params.id, userOf(req)) });
+  }));
+  authRouter.post('/requests/:id/messages', requireRole('consumer', 'provider'), asyncHandler(async (req, res) => {
+    const input = parse(requestMessageSchema, req.body);
+    res.status(201).json({ message: await store.sendRequestMessage({ requestId: req.params.id, actor: userOf(req), body: input.body }) });
+  }));
   authRouter.patch('/requests/:id/status', asyncHandler(async (req, res) => {
     const input = parse(statusSchema, req.body);
     res.json({ request: await store.transitionRequest(req.params.id, input.status, userOf(req)) });
@@ -709,12 +723,12 @@ export function createApiRouter(store: Store): Router {
   authRouter.get('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
     const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
     if (!provider) throw new DomainError('Provider profile not found.', 404);
-    res.json({ provider: providerPayload(provider) });
+    res.json({ provider: providerOwnerPayload(provider) });
   }));
   authRouter.patch('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerInputSchema, req.body);
     const provider = await store.updateProvider(userOf(req).id, input, selectedProviderId(req));
-    res.json({ provider: providerPayload(provider) });
+    res.json({ provider: providerOwnerPayload(provider) });
   }));
   authRouter.patch('/provider/me/wallet', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerWalletSchema, req.body);

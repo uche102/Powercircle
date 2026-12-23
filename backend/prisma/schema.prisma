@@ -99,6 +99,7 @@ model User {
   verificationReviews VerificationRecord[] @relation("Reviewer")
   auditLogs         AuditLog[]
   consumerWallets  ConsumerWallet[]
+  sentConnectionMessages ConnectionMessage[] @relation("ConnectionMessageSender")
 }
 
 model ConsumerProfile {
@@ -161,6 +162,7 @@ model ProviderProfile {
   user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
   providerAccountId String?
   providerAccount ProviderAccount?    @relation(fields: [providerAccountId], references: [id], onDelete: Restrict)
+  contactPhone    String?
   name            String
   description     String
   category        ProviderCategory
@@ -285,6 +287,19 @@ model ConnectionRequest {
   updatedAt   DateTime         @updatedAt
   subscription Subscription?
   payments    Payment[]
+  messages    ConnectionMessage[]
+}
+
+model ConnectionMessage {
+  id           String           @id @default(cuid())
+  requestId    String
+  request      ConnectionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  senderUserId String
+  sender       User             @relation("ConnectionMessageSender", fields: [senderUserId], references: [id], onDelete: Cascade)
+  body         String           @db.VarChar(2000)
+  createdAt    DateTime         @default(now())
+
+  @@index([requestId, createdAt])
 }
 
 model Subscription {

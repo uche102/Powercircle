@@ -41,6 +41,21 @@ describe('PowerCircle marketplace rules', () => {
     expect((await store.listSubscriptions(consumerUser)).some((item) => item.requestId === request.id && item.status === 'Active')).toBe(true);
   });
 
+  it('supports request-scoped in-app messages only for the consumer and assigned provider', async () => {
+    const store = new DemoStore();
+    const consumerUser = await consumer(store); const providerUser = await provider(store);
+    const request = await store.createRequest({ consumer: consumerUser, providerId: 'demo-provider-greengrid', planId: 'demo-plan-greengrid-monthly', state: 'Enugu', city: 'Enugu', address: 'Demo address' });
+
+    const first = await store.sendRequestMessage({ requestId: request.id, actor: consumerUser, body: 'Please confirm the request details.' });
+    const reply = await store.sendRequestMessage({ requestId: request.id, actor: providerUser, body: 'We received your request.' });
+    expect(first.senderName).toBe(consumerUser.name);
+    expect((await store.listRequestMessages(request.id, providerUser)).map((item) => item.id)).toEqual([first.id, reply.id]);
+    await expect(store.listRequestMessages(request.id, await store.findUserById('demo-admin')!)).rejects.toBeInstanceOf(DomainError);
+
+    await store.transitionRequest(request.id, 'Rejected', providerUser);
+    await expect(store.sendRequestMessage({ requestId: request.id, actor: consumerUser, body: 'Follow-up' })).rejects.toThrow('conversation is closed');
+  });
+
   it('does not allow requests for a paused service', async () => {
     const store = new DemoStore();
     await store.updateService('demo-user-greengrid', 'demo-service-greengrid-home', { available: false });
