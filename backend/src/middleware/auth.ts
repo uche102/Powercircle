@@ -13,6 +13,9 @@ export function signSession(user: User): string {
 
 export function requireAuth(store: Store) {
   return (req: Request, res: Response, next: NextFunction) => {
+    // Browser CORS preflight requests never include Authorization. Let the
+    // application-level CORS middleware answer OPTIONS before route auth.
+    if (req.method === 'OPTIONS') return next();
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Sign in required.' });
 

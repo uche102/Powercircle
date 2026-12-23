@@ -213,6 +213,19 @@ describe('provider dashboard legacy-schema API integration', () => {
 });
 
 describe('PostgreSQL authentication routes', () => {
+  it('does not require a bearer token for browser preflight requests to protected routes', async () => {
+    const baseUrl = await startApi(new DemoStore());
+    const response = await fetch(`${baseUrl}/provider/me/wallet`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://powercircle.vercel.app',
+        'access-control-request-method': 'PATCH',
+        'access-control-request-headers': 'authorization,content-type',
+      },
+    });
+    expect(response.status).not.toBe(401);
+  });
+
   it('registers and signs in consumers and providers with hashed passwords; restricts demo and admin registration', async () => {
     const records: any[] = [];
     let sequence = 0;
