@@ -38,7 +38,7 @@ export function paymentEligibilitySummary(provider: PaymentProviderEligibility, 
     }
     return {
       eligible: true,
-      reason: 'Testnet demonstration only: PowerCircle verification and a provider wallet are not required. XLM goes to PowerCircle’s shared demo receiver, not to the provider; this is not NGN settlement or electricity delivery.',
+      reason: 'Testnet demonstration only: PowerCircle verification and a provider wallet are not required. XLM goes to the server-configured Testnet recipient shared across listings; review its address before signing. This is not NGN settlement or electricity delivery.',
     };
   }
   if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };

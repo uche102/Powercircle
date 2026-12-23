@@ -252,6 +252,12 @@ export function createApiRouter(store: Store): Router {
     const user = await store.createProviderOwner({ name: input.name, passwordHash });
     res.status(201).json({ user, token: signSession(user) });
   }));
+  // Browsers navigate with GET; make the public signup endpoint self-explanatory
+  // instead of letting the protected fallback report "Sign in required".
+  router.get('/auth/register', (_req, res) => {
+    res.setHeader('Allow', 'POST');
+    res.status(405).json({ error: 'Provider and consumer signup is public. Submit the registration form with POST /api/auth/register; no existing account is required.' });
+  });
   router.post('/auth/register', asyncHandler(async (req, res) => {
     const input = parse(registerSchema, req.body);
     if (input.email.trim().toLowerCase() === 'nwakoruche192@gmail.com') {

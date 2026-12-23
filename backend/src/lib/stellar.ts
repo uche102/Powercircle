@@ -32,7 +32,7 @@ function server() {
 
 export const TESTNET_DEMO_RECEIVER = 'GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2';
 
-/** Shared recipient is server-only; it can never be selected by a browser. */
+/** Shared configured recipient is server-only; it can never be selected by a browser. */
 export function assertTestnetDemoEnabled(enabled: boolean): void {
   if (!enabled) throw new DomainError('Shared demonstration payments are available only on Stellar Testnet.', 503);
 }
@@ -40,8 +40,8 @@ export function assertTestnetDemoEnabled(enabled: boolean): void {
 export function testnetDemoDestination(): string {
   assertTestnetDemoEnabled(stellarConfig.enabled);
   const destination = (process.env.STELLAR_TESTNET_DEMO_RECEIVER || TESTNET_DEMO_RECEIVER).trim();
-  if (!isValidStellarAddress(destination) || destination !== TESTNET_DEMO_RECEIVER) {
-    throw new DomainError('STELLAR_TESTNET_DEMO_RECEIVER must be the configured PowerCircle Testnet demonstration wallet.', 503);
+  if (!isValidStellarAddress(destination)) {
+    throw new DomainError('STELLAR_TESTNET_DEMO_RECEIVER must be a valid Stellar public key configured for the Testnet demonstration.', 503);
   }
   return destination;
 }
