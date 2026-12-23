@@ -393,10 +393,12 @@ mod tests {
             &1_000,
             &text(&env, "XLM"),
         );
+        // Check events before invoking another contract method; each client call
+        // runs in a separate host invocation and the event buffer is invocation-scoped.
+        assert!(!env.events().all().events().is_empty());
         let request = client.get_request(&reference);
         assert_eq!(request.plan, plan);
         assert_eq!(request.status, RequestStatus::Pending);
-        assert!(!env.events().all().events().is_empty());
         assert_eq!(
             client.try_record_purchase_request(&consumer, &provider, &reference, &plan, &1_000, &text(&env, "XLM")),
             Err(Ok(Error::AlreadyRecorded))
