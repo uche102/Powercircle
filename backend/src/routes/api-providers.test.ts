@@ -173,6 +173,43 @@ describe('provider dashboard legacy-schema API integration', () => {
     expect(providerProfile.findFirst.mock.calls[1][0].where).toEqual({ id: 'provider-new', userId: 'provider-user' });
     expect(providerProfile.update.mock.calls[1][0].data).toEqual({ stellarPublicKey: key });
   });
+
+  it('acknowledges a committed legacy wallet save even when audit logging and the rich profile reload fail', async () => {
+    const key = Keypair.random().publicKey();
+    const profile = {
+      id: 'provider-new', userId: 'provider-user', name: 'New Provider', description: 'Provider listing.', category: 'SOLAR',
+      verification: 'PENDING_VERIFICATION', regulatoryNote: 'Awaiting platform review.', residential: true, commercial: false,
+      available: false, stellarPublicKey: null, createdAt, updatedAt: createdAt, serviceAreas: [], services: [], reviews: [],
+    };
+    const providerProfile = {
+      findFirst: vi.fn().mockResolvedValue(profile),
+      update: vi.fn().mockResolvedValue({ ...profile, stellarPublicKey: key }),
+    };
+    const store = new PrismaStore({
+      providerProfile,
+      auditLog: { create: vi.fn().mockRejectedValue(new Error('audit table unavailable')) },
+    });
+    const loggedError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const providerUser = {
+      id: 'provider-user', name: 'Provider Owner', email: 'provider@example.test', role: 'provider' as const,
+      providerId: 'provider-new', providerIds: ['provider-new'], createdAt: createdAt.toISOString(),
+    };
+    vi.spyOn(store, 'findUserById').mockResolvedValue(providerUser);
+    vi.spyOn(store, 'getProvider').mockRejectedValue(new Error('profile relation unavailable'));
+    const base = await startApi(store);
+    const response = await fetch(`${base}/provider/me/wallet`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${signSession(providerUser)}`, 'content-type': 'application/json', 'x-provider-listing': 'provider-new' },
+      body: JSON.stringify({ stellarPublicKey: key, stellarNetwork: 'testnet' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).provider).toMatchObject({
+      id: 'provider-new', stellarPublicKey: key, stellarNetwork: 'testnet', stellarWalletVerified: true,
+    });
+    expect(providerProfile.update).toHaveBeenCalledOnce();
+    expect(loggedError).toHaveBeenCalledTimes(2);
+    loggedError.mockRestore();
+  });
 });
 
 describe('PostgreSQL authentication routes', () => {
