@@ -163,7 +163,7 @@ contains them.
 | `STELLAR_NETWORK` | For Testnet payments | `testnet` |
 | `STELLAR_HORIZON_URL` | For Testnet payments | `https://horizon-testnet.stellar.org` |
 | `STELLAR_NETWORK_PASSPHRASE` | For Testnet payments | `Test SDF Network ; September 2015` |
-| `STELLAR_TESTNET_DEMO_RECEIVER` | Optional (defaults to the exact address shown) | `GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2` — if set, the backend requires this exact valid public key and only enables the route on Testnet. No secret key is needed or accepted. |
+| `STELLAR_TESTNET_DEMO_RECEIVER` | Optional | One valid public Stellar address, shared by all provider listings; defaults to the built-in Testnet demo recipient. Configure it only to the intended Testnet recipient. The backend never accepts a browser-selected destination, and the full address is shown for review before signing. No secret key is needed or accepted. |
 | `NGN_PER_XLM` | For the quotation demonstration | `1500.00` — demonstration rate only, not a live exchange or redemption guarantee. |
 | `NGN_QUOTE_TTL_MS` | Optional quotation setting | `300000` (five minutes; valid range is positive and at most one day). |
 | `DEMO_NGN_PER_XLM` | Optional legacy fallback | Same demonstration rate as `NGN_PER_XLM` only if the legacy fallback is needed; `NGN_PER_XLM` takes precedence. |

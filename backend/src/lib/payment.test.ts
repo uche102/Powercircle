@@ -30,7 +30,7 @@ describe('payment prerequisites', () => {
     const pendingProvider = { ...payableProvider, verification: 'Pending verification', stellarPublicKey: undefined, stellarWalletVerified: false };
     expect(() => assertProviderPaymentEligibility(pendingProvider, true, true)).not.toThrow();
     expect(paymentEligibilitySummary(pendingProvider, true)).toMatchObject({ eligible: true });
-    expect(paymentEligibilitySummary(pendingProvider, true).reason).toContain('not to the provider');
+    expect(paymentEligibilitySummary(pendingProvider, true).reason).toContain('shared across listings');
     expect(() => assertProviderPaymentEligibility({ ...pendingProvider, available: false }, true, true)).toThrow('not currently available');
     expect(() => assertProviderPaymentEligibility({ ...pendingProvider, plans: [] }, true, true)).toThrow('provider-listed positive plan price');
   });

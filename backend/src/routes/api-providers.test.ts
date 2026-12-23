@@ -128,6 +128,10 @@ describe('PostgreSQL authentication routes', () => {
       auditLog: { create: vi.fn().mockResolvedValue({}) },
     }));
     const baseUrl = await startApi(postgres);
+    const signupInfo = await fetch(`${baseUrl}/auth/register`);
+    expect(signupInfo.status).toBe(405);
+    expect(signupInfo.headers.get('allow')).toBe('POST');
+    expect((await signupInfo.json()).error).toContain('no existing account is required');
     const consumerResponse = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'DB Consumer', email: 'consumer@postgres.example', password: 'secure consumer password', role: 'consumer', state: 'Lagos', city: 'Ikeja' }),

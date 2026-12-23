@@ -233,7 +233,7 @@ describe('PaymentPanel wallet integration', () => {
     await click(button('Connect Wallet'));
     await click(button('Get NGN quote & prepare Testnet payment'));
     expect(container.textContent).toContain('Unverified listing — Testnet demo only');
-    expect(container.textContent).toContain('does not verify the provider or pay the provider');
+    expect(container.textContent).toContain('A payment does not verify this provider.');
     expect(container.textContent).toContain(SHARED_RECEIVER);
     expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/quote', expect.anything());
     expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/prepare', expect.anything());

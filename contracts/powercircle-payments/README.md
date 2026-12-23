@@ -1,6 +1,6 @@
 # PowerCircle Payments contract
 
-This is Soroban/Rust source for an **audit and reference layer**, not a token-transfer contract. It records:
+This is Soroban/Rust source for an **audit and reference layer**, not a token-transfer contract. For the full hands-on Testnet-only deployment walkthrough, see [`../../docs/SOROBAN_TESTNET_DEPLOYMENT.md`](../../docs/SOROBAN_TESTNET_DEPLOYMENT.md). It records:
 
 - a consumer's purchase request, provider, selected plan reference, amount and asset;
 - role-checked request lifecycle transitions;

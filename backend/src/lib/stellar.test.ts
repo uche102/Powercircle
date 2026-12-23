@@ -19,10 +19,24 @@ describe('shared Testnet demonstration destination', () => {
     expect(isStellarTestnetConfig('Testnet', 'Public Global Stellar Network ; September 2015')).toBe(false);
   });
 
-  it('uses the exact configured public wallet and rejects Mainnet mode', () => {
-    expect(testnetDemoDestination()).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
+  it('uses the shared configured public wallet and rejects Mainnet mode', () => {
+    expect(testnetDemoDestination()).toBe(TESTNET_DEMO_RECEIVER);
     expect(TESTNET_DEMO_RECEIVER).toBe('GD2TT34PIOZN25CHPVA2JNU5UKHDTS2SA6T4K6KXJTLPCGBRX347JZB2');
     expect(() => assertTestnetDemoEnabled(false)).toThrow('only on Stellar Testnet');
+  });
+
+  it('accepts a valid deployment-configured Testnet recipient and rejects malformed addresses', () => {
+    const original = process.env.STELLAR_TESTNET_DEMO_RECEIVER;
+    const recipient = Keypair.random().publicKey();
+    try {
+      process.env.STELLAR_TESTNET_DEMO_RECEIVER = recipient;
+      expect(testnetDemoDestination()).toBe(recipient);
+      process.env.STELLAR_TESTNET_DEMO_RECEIVER = 'not-a-Stellar-address';
+      expect(() => testnetDemoDestination()).toThrow('valid Stellar public key');
+    } finally {
+      if (original === undefined) delete process.env.STELLAR_TESTNET_DEMO_RECEIVER;
+      else process.env.STELLAR_TESTNET_DEMO_RECEIVER = original;
+    }
   });
 });
 
