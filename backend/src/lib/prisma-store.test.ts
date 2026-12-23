@@ -140,6 +140,43 @@ describe('PrismaStore request conversations', () => {
 });
 
 describe('PrismaStore provider registration boundaries', () => {
+  it('retries provider signup with stable schema fields when additive columns are missing', async () => {
+    const missingColumn = Object.assign(new Error('column ProviderProfile.headquartersState does not exist'), { code: 'P2022' });
+    const create = vi.fn()
+      .mockRejectedValueOnce(missingColumn)
+      .mockResolvedValueOnce({ id: 'new-user', email: 'new-provider@example.com' });
+    const findUnique = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'new-user', name: 'New provider', email: 'new-provider@example.com', role: 'PROVIDER', createdAt,
+        consumerProfile: null, providerProfile: { id: 'new-provider-profile' },
+      });
+    const providerFindUnique = vi.fn().mockResolvedValue({ id: 'new-provider-profile' });
+    const store = new PrismaStore({
+      user: { findUnique, create },
+      providerProfile: { findUnique: providerFindUnique },
+      verificationRecord: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const provider = {
+      name: 'New provider', description: 'Awaiting platform review before onboarding.', category: 'Solar',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false,
+      available: true, regulatoryNote: 'Platform review only. No regulatory licence is claimed.',
+    } as ProviderInput;
+
+    await expect(store.createUser({
+      name: 'New provider', email: 'new-provider@example.com', passwordHash: 'hash', role: 'provider', provider,
+    })).resolves.toMatchObject({ id: 'new-user', providerId: 'new-provider-profile' });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    const fallback = create.mock.calls[1][0].data.providerProfile.create;
+    expect(fallback.serviceAreas.create).toEqual([{ state: 'Lagos', city: 'Ikeja' }]);
+    expect(fallback).not.toHaveProperty('headquartersState');
+    expect(fallback).not.toHaveProperty('stellarNetwork');
+    expect(fallback).not.toHaveProperty('evidence');
+    expect(providerFindUnique).toHaveBeenCalledWith({ where: { userId: 'new-user' }, select: { id: true } });
+  });
+
   it('persists submitted availability but never accepts a registration wallet key', async () => {
     const forgedKey = Keypair.random().publicKey();
     const providerInput = {

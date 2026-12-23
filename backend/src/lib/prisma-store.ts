@@ -281,27 +281,63 @@ export class PrismaStore implements Store {
   async createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User> {
     const existing = await this.db.user.findUnique({ where: { email: input.email.toLowerCase() } });
     if (existing) throw new DomainError('An account with this email already exists.', 409);
-    const record = await this.db.user.create({ data: {
-      name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: roleToDb[input.role],
-      consumerProfile: input.role === 'consumer' ? { create: { state: input.state!, city: input.city! } } : undefined,
-      providerProfile: input.role === 'provider' && input.provider ? { create: {
-        name: input.provider.name, description: input.provider.description, category: categoryToDb[input.provider.category],
-        ...(input.provider.contactPhone?.trim() ? { contactPhone: input.provider.contactPhone.trim() } : {}),
-        regulatoryNote: input.provider.regulatoryNote, residential: input.provider.residential, commercial: input.provider.commercial,
-        available: input.provider.available,
-        // Registration cannot authorize a receiving wallet. Use the dedicated
-        // provider/admin wallet route after the account exists.
-        stellarPublicKey: null,
-        stellarNetwork: 'testnet', stellarWalletVerified: false, stellarWalletCheckedAt: null,
-        headquartersState: input.provider.headquartersState || null, headquartersCity: input.provider.headquartersCity || null,
-        headquartersAddress: input.provider.headquartersAddress || null, headquartersSourceUrl: input.provider.headquartersSourceUrl || null,
-        headquartersCheckedAt: input.provider.headquartersCheckedAt ? new Date(input.provider.headquartersCheckedAt) : null,
-        serviceAreas: { create: inputServiceAreaRows(input.provider.serviceAreas) },
-        evidence: { create: inputEvidenceRows(input.provider.evidence) },
-      } } : undefined,
-    } });
+    const providerInput = input.role === 'provider' ? input.provider : undefined;
+    const buildUserCreateData = (profileShape: 'current' | 'compatible' | 'legacy') => {
+      let providerProfile: Record<string, unknown> | undefined;
+      if (providerInput) {
+        const baseProfile = {
+          name: providerInput.name, description: providerInput.description, category: categoryToDb[providerInput.category],
+          regulatoryNote: providerInput.regulatoryNote, residential: providerInput.residential, commercial: providerInput.commercial,
+          available: providerInput.available, stellarPublicKey: null,
+          serviceAreas: { create: inputServiceAreaRows(providerInput.serviceAreas) },
+        };
+        if (profileShape === 'current') {
+          providerProfile = {
+            ...baseProfile,
+            ...(providerInput.contactPhone?.trim() ? { contactPhone: providerInput.contactPhone.trim() } : {}),
+            // Registration cannot authorize a receiving wallet. Use the dedicated
+            // provider/admin wallet route after the account exists.
+            stellarNetwork: 'testnet', stellarWalletVerified: false, stellarWalletCheckedAt: null,
+            headquartersState: providerInput.headquartersState || null, headquartersCity: providerInput.headquartersCity || null,
+            headquartersAddress: providerInput.headquartersAddress || null, headquartersSourceUrl: providerInput.headquartersSourceUrl || null,
+            headquartersCheckedAt: providerInput.headquartersCheckedAt ? new Date(providerInput.headquartersCheckedAt) : null,
+            evidence: { create: inputEvidenceRows(providerInput.evidence) },
+          };
+        } else {
+          // Some deployed databases have the base service-area schema but not
+          // the later headquarters, wallet metadata, or evidence additions.
+          // Retry against those stable columns so provider signup can still
+          // create a pending account instead of failing with a generic 500.
+          providerProfile = {
+            ...baseProfile,
+            ...(profileShape === 'compatible' && providerInput.contactPhone?.trim()
+              ? { contactPhone: providerInput.contactPhone.trim() } : {}),
+          };
+        }
+      }
+      return {
+        name: input.name, email: input.email.toLowerCase(), passwordHash: input.passwordHash, role: roleToDb[input.role],
+        consumerProfile: input.role === 'consumer' ? { create: { state: input.state!, city: input.city! } } : undefined,
+        providerProfile: providerProfile ? { create: providerProfile } : undefined,
+      };
+    };
+    const createAccount = (profileShape: 'current' | 'compatible' | 'legacy') => this.db.user.create({ data: buildUserCreateData(profileShape) });
+    let record: any;
+    try {
+      record = await createAccount('current');
+    } catch (error) {
+      if (!providerInput || !isMissingAdditiveSchema(error)) throw error;
+      try {
+        record = await createAccount('compatible');
+      } catch (compatibilityError) {
+        if (!providerInput.contactPhone?.trim() || !isMissingAdditiveSchema(compatibilityError)) throw compatibilityError;
+        // Keep signup compatible with older databases that predate the optional
+        // contactPhone column too; the provider can add it later from settings.
+        record = await createAccount('legacy');
+      }
+    }
     if (input.role === 'provider' && input.provider) {
-      const providerProfile = await this.db.providerProfile.findUnique({ where: { userId: record.id } });
+      const providerProfile = await this.db.providerProfile.findUnique({ where: { userId: record.id }, select: { id: true } });
       if (!providerProfile) throw new Error('The provider profile was not created.');
       await this.db.verificationRecord.create({ data: { providerId: providerProfile.id, status: 'PENDING_VERIFICATION', note: 'Awaiting platform document review.', documents: [] } });
     }
