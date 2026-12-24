@@ -25,7 +25,7 @@ import {
 import { assertSorobanTransition, canTransitionSorobanStatus, sorobanReferenceForPayment } from '../lib/soroban-record.js';
 import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
-  complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
+  adminSetupSchema, complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, providerWalletSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
   sorobanRecordSchema, sorobanRetrySchema, stellarEstimateSchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
   providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, requestMessageSchema, parse,
@@ -169,13 +169,23 @@ export function createApiRouter(store: Store): Router {
     } else if (quote.consumerId !== user.id) throw new DomainError('The quote does not belong to this consumer.', 409);
     return quote;
   };
-  // Serialize chain operations for a payment within this API process. Database
-  // guards and unique hashes provide the second line of defence across workers.
-  const activePaymentOperations = new Set<string>();
+  // Queue same-payment operations in this API process. In particular, a periodic
+  // Horizon check racing a signing/submission should wait, then inspect the
+  // latest stored hash/status instead of surfacing a confusing 409 to the user.
+  // Database compare-and-set guards and unique hashes remain the second line of
+  // defence across workers.
+  const activePaymentOperations = new Map<string, Promise<void>>();
   async function withPaymentLock<T>(paymentId: string, operation: () => Promise<T>): Promise<T> {
-    if (activePaymentOperations.has(paymentId)) throw new DomainError('This payment is already being processed. Check its status before retrying.', 409);
-    activePaymentOperations.add(paymentId);
-    try { return await operation(); } finally { activePaymentOperations.delete(paymentId); }
+    const previous = activePaymentOperations.get(paymentId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    activePaymentOperations.set(paymentId, current);
+    if (previous) await previous;
+    try { return await operation(); }
+    finally {
+      release();
+      if (activePaymentOperations.get(paymentId) === current) activePaymentOperations.delete(paymentId);
+    }
   }
 
   async function ownedPayment(user: User, paymentId: string): Promise<Payment> {
@@ -268,6 +278,23 @@ export function createApiRouter(store: Store): Router {
     if (!provider) throw new DomainError('Provider not found.', 404);
     const reviews = await store.listReviews(provider.id);
     res.json({ provider: providerPayload(provider), reviews, demo: store.mode === 'demo' || provider.demo });
+  }));
+
+  router.post('/auth/admin/setup', asyncHandler(async (req, res) => {
+    if (store.mode !== 'postgres') throw new DomainError('Initial administrator setup is available only in PostgreSQL mode.', 503);
+    const input = parse(adminSetupSchema, req.body);
+    const expectedToken = process.env.ADMIN_SETUP_TOKEN ?? '';
+    const setupEmail = process.env.ADMIN_SETUP_EMAIL?.trim().toLowerCase() ?? '';
+    if (Buffer.byteLength(expectedToken) < 32 || !z.string().email().safeParse(setupEmail).success) {
+      throw new DomainError('Initial administrator setup is not configured with a valid token and email.', 503);
+    }
+    if (Buffer.byteLength(expectedToken) !== Buffer.byteLength(input.setupToken)
+      || !timingSafeEqual(Buffer.from(expectedToken), Buffer.from(input.setupToken))) {
+      throw new DomainError('Administrator setup token is invalid.', 403);
+    }
+    const passwordHash = await hashPassword(input.password);
+    const user = await store.createFirstAdmin({ name: input.name, email: setupEmail, passwordHash });
+    res.status(201).json({ user });
   }));
 
   router.post('/auth/provider-owner/setup', asyncHandler(async (req, res) => {

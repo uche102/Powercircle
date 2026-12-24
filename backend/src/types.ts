@@ -339,6 +339,7 @@ export interface Store {
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
   findUserById(id: string): Promise<User | undefined>;
   createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User>;
+  createFirstAdmin(input: { name: string; email: string; passwordHash: string }): Promise<User>;
   createProviderOwner(input: { name: string; passwordHash: string }): Promise<User>;
   listProviderListings(userId: string): Promise<Provider[]>;
   beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void>;

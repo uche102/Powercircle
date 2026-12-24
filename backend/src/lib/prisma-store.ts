@@ -394,6 +394,30 @@ export class PrismaStore implements Store {
       return createLegacyProviderAccount();
     }
   }
+  async createFirstAdmin(input: { name: string; email: string; passwordHash: string }): Promise<User> {
+    const email = input.email.trim().toLowerCase();
+    try {
+      return await this.db.$transaction(async (tx: any) => {
+        // Serialize setup attempts so concurrent first-admin requests cannot both pass the empty check.
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(706201812241)`;
+        const existing = await tx.user.findFirst({ where: { role: 'ADMIN' }, select: { id: true } });
+        if (existing) throw new DomainError('Initial administrator setup has already been completed.', 409);
+        const record = await tx.user.create({
+          data: { name: input.name, email, passwordHash: input.passwordHash, role: 'ADMIN' },
+          select: authUserWithoutPasswordSelect,
+        });
+        await tx.auditLog.create({ data: { actorId: record.id, action: 'admin.initial_setup_completed', detail: 'Initial administrator account provisioned.' } });
+        return userFromRecord(record);
+      });
+    } catch (error) {
+      const candidate = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
+      if (candidate?.code === 'P2002' || candidate?.code === '23505' || candidate?.meta?.code === '23505'
+        || (typeof candidate?.message === 'string' && /unique constraint|duplicate key/i.test(candidate.message))) {
+        throw new DomainError('The configured administrator email already has an account. Setup was not repeated.', 409);
+      }
+      throw error;
+    }
+  }
   async createProviderOwner(input: { name: string; passwordHash: string }): Promise<User> {
     const ownerEmail = 'nwakoruche192@gmail.com';
     const userId = await this.db.$transaction(async (tx: any) => {
