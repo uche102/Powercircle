@@ -9,6 +9,7 @@ import AboutPage from './pages/AboutPage';
 import SignInPage from './pages/SignInPage';
 import RegisterPage from './pages/RegisterPage';
 import ProviderOwnerSetupPage from './pages/ProviderOwnerSetupPage';
+import AdminSetupPage from './pages/AdminSetupPage';
 import ConsumerDashboardPage from './pages/ConsumerDashboardPage';
 import RequestsPage from './pages/RequestsPage';
 import RequestDetailsPage from './pages/RequestDetailsPage';
@@ -42,6 +43,7 @@ export default function App() {
     <Route path="/signin" element={<SignInPage />} />
     <Route path="/register" element={<RegisterPage />} />
     <Route path="/provider-owner/setup" element={<ProviderOwnerSetupPage />} />
+    <Route path="/admin/setup" element={<AdminSetupPage />} />
     <Route path="/dashboard" element={<ConsumerDashboardPage />} />
     <Route path="/requests" element={<RequestsPage />} />
     <Route path="/requests/:id" element={<RequestDetailsPage />} />
