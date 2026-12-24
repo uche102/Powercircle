@@ -718,7 +718,7 @@ export class PrismaStore implements Store {
     const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
     if (!provider) throw new DomainError('Provider not found.', 404);
     const listed = providerFromRecord(provider);
-    if (!listed.available || listed.verification !== 'Verified (platform)') throw new DomainError('This provider is not available for requests.', 409);
+    if (!listed.available) throw new DomainError('This provider is not available for requests.', 409);
     if (!listed.plans.some((plan) => plan.id === input.planId)) throw new DomainError('Plan not found.', 404);
     if (!listed.services.some((service) => service.available && service.plans.some((plan) => plan.id === input.planId))) throw new DomainError('This service is currently paused.', 409);
     const testnetDemo = isTestnetDemoProviderRecord(listed);

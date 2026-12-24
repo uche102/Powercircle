@@ -29,6 +29,18 @@ describe('PowerCircle marketplace rules', () => {
     await expect(store.createRequest({ consumer: await consumer(store), providerId: 'demo-provider-greengrid', planId: 'demo-plan-greengrid-monthly', state: 'Kano', city: 'Kano', address: 'Demo address' })).rejects.toBeInstanceOf(DomainError);
   });
 
+  it('allows requests to available providers while their verification status remains Not verified', async () => {
+    const store = new DemoStore();
+    const listing = (await store.getProvider('demo-provider-greengrid'))!;
+    await store.updateProvider('demo-user-greengrid', { ...listing, available: true, verification: 'Pending verification' });
+    const request = await store.createRequest({
+      consumer: await consumer(store), providerId: listing.id, planId: listing.plans[0].id,
+      state: 'Enugu', city: 'Enugu', address: 'Consumer-selected address',
+    });
+    expect(request.status).toBe('Pending');
+    expect((await store.getProvider(listing.id))?.verification).toBe('Pending verification');
+  });
+
   it('runs the request lifecycle and creates a subscription only on activation', async () => {
     const store = new DemoStore();
     const consumerUser = await consumer(store); const providerUser = await provider(store);
@@ -93,6 +105,21 @@ describe('PowerCircle marketplace rules', () => {
     const store = new DemoStore();
     const admin = (await store.findUserById('demo-admin'))!;
     await expect(store.verifyProvider({ providerId: 'demo-provider-enugu-sun', status: 'Verified (platform)', note: 'No evidence', documents: [], reviewer: admin })).rejects.toBeInstanceOf(DomainError);
+  });
+
+  it('sends Testnet transfers to an available unverified provider configured wallet', async () => {
+    const store = new DemoStore();
+    const listing = (await store.getProvider('demo-provider-greengrid'))!;
+    const providerUser = await provider(store);
+    const consumerUser = await consumer(store);
+    const destination = await authorizeWallet(store, listing.id, providerUser.id);
+    await store.updateProvider(providerUser.id, { ...listing, available: true, verification: 'Pending verification' });
+    const source = Keypair.random().publicKey();
+    const quote = await store.createStellarQuote({ consumer: consumerUser, providerId: listing.id, planId: listing.plans[0].id, source });
+    expect(quote.destination).toBe(destination);
+    const payment = await store.createDirectStellarPayment({ consumer: consumerUser, providerId: listing.id, planId: quote.planId, source, quote });
+    expect(payment.stellarDestination).toBe(destination);
+    expect(payment.providerVerification).toBe('Pending verification');
   });
 
   it('allows a pending but available provider listing in shared Testnet demos without using its wallet', async () => {
