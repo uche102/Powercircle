@@ -10,19 +10,48 @@ export class ApiError extends Error {
   constructor(message: string, public readonly status: number, public readonly referenceId?: string) { super(message); this.name = 'ApiError'; }
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+function authenticatedHeaders(contentType?: string): Headers {
+  const headers = new Headers();
+  if (contentType) headers.set('Content-Type', contentType);
   const token = localStorage.getItem(TOKEN_KEY);
-  const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const providerListing = localStorage.getItem(PROVIDER_LISTING_KEY);
   if (providerListing) headers.set('X-Provider-Listing', providerListing);
+  return headers;
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = authenticatedHeaders(options.body && !new Headers(options.headers).has('Content-Type') ? 'application/json' : undefined);
+  new Headers(options.headers).forEach((value, key) => headers.set(key, value));
   let response: Response;
   try { response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers }); }
   catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data.error || 'Something went wrong. Please try again.', response.status, data.referenceId);
   return data as T;
+}
+
+export async function apiUpload<T>(path: string, file: File, category: string): Promise<T> {
+  const headers = authenticatedHeaders(file.type || 'application/octet-stream');
+  headers.set('X-Document-Name', encodeURIComponent(file.name));
+  headers.set('X-Document-Category', category);
+  let response: Response;
+  try { response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', headers, body: file }); }
+  catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(data.error || 'The document could not be uploaded.', response.status, data.referenceId);
+  return data as T;
+}
+
+export async function apiDownload(path: string): Promise<Blob> {
+  let response: Response;
+  try { response = await fetch(`${API_BASE_URL}${path}`, { headers: authenticatedHeaders() }); }
+  catch { throw new ApiError('The PowerCircle server could not be reached. Please try again.', 0); }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(data.error || 'The document could not be downloaded.', response.status, data.referenceId);
+  }
+  return response.blob();
 }
 
 export const json = (value: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(value) });

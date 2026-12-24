@@ -46,5 +46,8 @@ describe('payment history NGN estimate display', () => {
     expect(container.textContent).toContain('Indicative NGN estimate: ₦1,125.00');
     expect(container.textContent).toContain('₦1500.00 per XLM (current demo rate)');
     expect(container.textContent).toContain('not live FX or naira settlement');
+    expect(container.textContent).toContain('Payment reference ID');
+    expect(container.textContent).toContain(payment.id);
+    expect(container.textContent).toContain('No Soroban reference for direct payments');
   });
 });

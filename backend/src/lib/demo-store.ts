@@ -14,7 +14,7 @@ import { formatStellarUnits } from './xlm.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, RequestMessage, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   ConsumerWalletConnection, Provider, ProviderFilters, ProviderInput, ProviderProjectEvidence, ProviderProjectEvidenceInput, RequestStatus, Review, Service, ServiceInput,
-  Store, Subscription, User, VerificationRecord, VerificationStatus, SorobanInvocation,
+  Store, Subscription, User, ProviderVerificationDocument, VerificationRecord, VerificationStatus, SorobanInvocation,
   SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
 import {
@@ -118,9 +118,6 @@ export class DemoStore implements Store {
     this.users.set(userId, user);
     await this.addAudit(undefined, 'account.registered', `${input.role} account ${user.email}`);
     return publicUser(user);
-  }
-  async createFirstAdmin(): Promise<User> {
-    throw new DomainError('Initial administrator setup is available only in PostgreSQL mode.', 503);
   }
   async createProviderOwner(): Promise<User> {
     throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
@@ -741,6 +738,18 @@ export class DemoStore implements Store {
     return clone(complaint);
   }
   async listVerificationRecords(providerId?: string): Promise<VerificationRecord[]> { return clone(this.verificationRecords.filter((record) => !providerId || record.providerId === providerId)); }
+  async submitProviderVerification(input: { providerId: string; documents: ProviderVerificationDocument[] }): Promise<VerificationRecord> {
+    const provider = this.providers.get(input.providerId);
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    provider.verification = 'Pending verification';
+    const record: VerificationRecord = {
+      id: id('verification'), providerId: provider.id, status: 'Pending verification',
+      note: 'Provider documents submitted; awaiting platform review.', documents: clone(input.documents),
+      demo: provider.demo, createdAt: now(),
+    };
+    this.verificationRecords.push(record);
+    return clone(record);
+  }
   async verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider> {
     if (input.reviewer.role !== 'admin') throw new DomainError('Only administrators can verify providers.', 403);
     if (input.status === 'Verified (platform)' && (!Array.isArray(input.documents) || input.documents.length === 0)) throw new DomainError('Supporting document metadata is required for platform verification.', 400);

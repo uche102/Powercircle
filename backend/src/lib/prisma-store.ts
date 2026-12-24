@@ -13,7 +13,7 @@ import { formatStellarUnits } from './xlm.js';
 import type {
   AuditEntry, AuthUser, Complaint, ConnectionRequest, RequestMessage, ConsumerWalletConnection, Payment, PaymentQuote, PaymentUpdate, Plan, PlanInput,
   Provider, ProviderCategory, ProviderFilters, ProviderInput, ProviderProjectEvidenceInput, RequestStatus, Review,
-  Role, Service, ServiceInput, Store, Subscription, User, VerificationRecord,
+  Role, Service, ServiceInput, Store, Subscription, User, ProviderVerificationDocument, VerificationRecord,
   VerificationStatus, SorobanInvocation, SorobanPaymentStatus, SorobanRecord,
 } from '../types.js';
 import {
@@ -392,30 +392,6 @@ export class PrismaStore implements Store {
       // Safe compatibility path for production databases that have not yet
       // received newer additive migrations. It keeps all core rows atomic.
       return createLegacyProviderAccount();
-    }
-  }
-  async createFirstAdmin(input: { name: string; email: string; passwordHash: string }): Promise<User> {
-    const email = input.email.trim().toLowerCase();
-    try {
-      return await this.db.$transaction(async (tx: any) => {
-        // Serialize setup attempts so concurrent first-admin requests cannot both pass the empty check.
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(706201812241) IS NULL AS lock_acquired`;
-        const existing = await tx.user.findFirst({ where: { role: 'ADMIN' }, select: { id: true } });
-        if (existing) throw new DomainError('Initial administrator setup has already been completed.', 409);
-        const record = await tx.user.create({
-          data: { name: input.name, email, passwordHash: input.passwordHash, role: 'ADMIN' },
-          select: authUserWithoutPasswordSelect,
-        });
-        await tx.auditLog.create({ data: { actorId: record.id, action: 'admin.initial_setup_completed', detail: 'Initial administrator account provisioned.' } });
-        return userFromRecord(record);
-      });
-    } catch (error) {
-      const candidate = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
-      if (candidate?.code === 'P2002' || candidate?.code === '23505' || candidate?.meta?.code === '23505'
-        || (typeof candidate?.message === 'string' && /unique constraint|duplicate key/i.test(candidate.message))) {
-        throw new DomainError('The configured administrator email already has an account. Setup was not repeated.', 409);
-      }
-      throw error;
     }
   }
   async createProviderOwner(input: { name: string; passwordHash: string }): Promise<User> {
@@ -1231,6 +1207,22 @@ export class PrismaStore implements Store {
   async listVerificationRecords(providerId?: string): Promise<VerificationRecord[]> {
     const records = await this.db.verificationRecord.findMany({ where: providerId ? { providerId } : {}, include: { reviewer: true }, orderBy: { createdAt: 'desc' } });
     return records.map((record: any) => ({ id: record.id, providerId: record.providerId, status: verificationFromDb[record.status as keyof typeof verificationFromDb], note: record.note, documents: record.documents, reviewer: record.reviewer?.name, demo: isDemoVerificationRecord(record), createdAt: iso(record.createdAt) }));
+  }
+  async submitProviderVerification(input: { providerId: string; documents: ProviderVerificationDocument[] }): Promise<VerificationRecord> {
+    const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId } });
+    if (!provider) throw new DomainError('Provider not found.', 404);
+    const note = 'Provider documents submitted; awaiting platform review.';
+    const [, record] = await this.db.$transaction([
+      this.db.providerProfile.update({ where: { id: provider.id }, data: { verification: verificationToDb['Pending verification'] } }),
+      this.db.verificationRecord.create({ data: {
+        providerId: provider.id, status: verificationToDb['Pending verification'], note,
+        documents: input.documents as any, reviewerId: null,
+      } }),
+    ]);
+    return {
+      id: record.id, providerId: record.providerId, status: 'Pending verification', note,
+      documents: record.documents, demo: isDemoVerificationRecord(record), createdAt: iso(record.createdAt),
+    };
   }
   async verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider> {
     if (input.reviewer.role !== 'admin') throw new DomainError('Only administrators can verify providers.', 403);

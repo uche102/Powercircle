@@ -10,28 +10,25 @@ function transactionalDb<T extends Record<string, any>>(db: T) {
 }
 
 describe('PrismaStore authentication schema compatibility', () => {
-  it('provisions the first admin inside a transaction and consumes a boolean advisory-lock result', async () => {
-    const queryRaw = vi.fn().mockResolvedValue([{ lock_acquired: true }]);
-    const findFirst = vi.fn().mockResolvedValue(null);
-    const create = vi.fn().mockResolvedValue({
-      id: 'admin-1', name: 'First Admin', email: 'admin@example.com', role: 'ADMIN', createdAt,
-      consumerProfile: null, providerProfile: null,
-    });
-    const auditCreate = vi.fn().mockResolvedValue({});
-    const store = new PrismaStore(transactionalDb({
-      $queryRaw: queryRaw,
-      user: { findFirst, create },
-      auditLog: { create: auditCreate },
-    }));
+  it('stores provider-submitted verification documents as pending and resets a prior status', async () => {
+    const document = {
+      id: 'd0c8a35d-d307-412a-a01e-9a36e6d97651', name: 'CAC certificate.pdf', category: 'CAC registration' as const,
+      contentType: 'application/pdf' as const, size: 100, storagePath: 'provider-1/d0c8a35d-d307-412a-a01e-9a36e6d97651.pdf', uploadedAt: createdAt.toISOString(),
+    };
+    const update = vi.fn().mockResolvedValue({});
+    const create = vi.fn().mockResolvedValue({ id: 'verification-submission-1', providerId: 'provider-1', status: 'PENDING_VERIFICATION', note: 'Provider documents submitted; awaiting platform review.', documents: [document], reviewerId: null, createdAt });
+    const db: Record<string, any> = {
+      providerProfile: { findUnique: vi.fn().mockResolvedValue({ id: 'provider-1', verification: 'VERIFIED_PLATFORM' }), update },
+      verificationRecord: { create },
+    };
+    db.$transaction = vi.fn((operations: Promise<unknown>[]) => Promise.all(operations));
+    const store = new PrismaStore(db);
 
-    const admin = await store.createFirstAdmin({ name: 'First Admin', email: ' ADMIN@EXAMPLE.COM ', passwordHash: 'scrypt:hashed' });
+    const record = await store.submitProviderVerification({ providerId: 'provider-1', documents: [document] });
 
-    expect(String(queryRaw.mock.calls[0][0].join(''))).toContain('IS NULL AS lock_acquired');
-    expect(findFirst).toHaveBeenCalledWith({ where: { role: 'ADMIN' }, select: { id: true } });
-    expect(create.mock.calls[0][0].data).toMatchObject({ email: 'admin@example.com', role: 'ADMIN', passwordHash: 'scrypt:hashed' });
-    expect(auditCreate).toHaveBeenCalledOnce();
-    expect(admin).toMatchObject({ id: 'admin-1', email: 'admin@example.com', role: 'admin' });
-    expect((admin as any).passwordHash).toBeUndefined();
+    expect(update).toHaveBeenCalledWith({ where: { id: 'provider-1' }, data: { verification: 'PENDING_VERIFICATION' } });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ providerId: 'provider-1', status: 'PENDING_VERIFICATION', reviewerId: null, documents: [document] }) });
+    expect(record).toMatchObject({ id: 'verification-submission-1', status: 'Pending verification', documents: [document], demo: false });
   });
 
   it('returns a consumer registration from stable columns without a broad post-create provider include', async () => {

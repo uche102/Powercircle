@@ -11,7 +11,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const dashboard = user?.role === 'admin' ? '/admin' : user?.role === 'provider' ? '/provider' : '/dashboard';
+  const dashboard = user?.role === 'provider' ? '/provider' : user?.role === 'consumer' ? '/dashboard' : '/signin';
   return <div className="flex min-h-screen flex-col">
     <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
       <div className="mx-auto flex h-18 max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">

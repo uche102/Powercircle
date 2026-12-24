@@ -61,7 +61,6 @@ export const registerSchema = z.object({
 });
 export const loginSchema = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) });
 export const providerOwnerSetupSchema = z.object({ name: z.string().min(2).max(120), password: z.string().min(12).max(200), setupToken: z.string().min(32).max(512) }).strict();
-export const adminSetupSchema = z.object({ name: z.string().min(2).max(120), password: z.string().min(12).max(200), setupToken: z.string().min(32).max(512) }).strict();
 export const consumerWalletChallengeSchema = z.object({ publicKey: stellarAddress, network: z.literal('testnet'), adapter: z.string().min(1).max(40) }).strict();
 export const consumerWalletProofSchema = z.object({ publicKey: stellarAddress, signedXdr: z.string().min(1).max(20000) }).strict();
 export const requestSchema = z.object({ providerId: z.string().min(1), planId: z.string().min(1), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5).max(300), note: z.string().max(1000).optional() });
@@ -123,6 +122,23 @@ export const sorobanRecordSchema = z.object({
 export const sorobanRetrySchema = z.object({
   invocationHash: z.string().regex(/^[a-fA-F0-9]{64}$/, 'Enter a valid Soroban invocation hash.').optional(),
 }).optional();
+export const providerVerificationDocumentSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().min(2).max(160),
+  category: z.enum(['CAC registration', 'NERC licence or permit', 'Company identity or authorization', 'Proof of business address', 'Other supporting document']),
+  contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+  size: z.number().int().positive().max(10 * 1024 * 1024),
+  storagePath: z.string().min(1).max(400),
+  uploadedAt: z.string().datetime(),
+}).strict();
+export const providerVerificationSubmissionSchema = z.object({
+  documents: z.array(providerVerificationDocumentSchema).min(1).max(10),
+}).strict();
+export const providerVerificationUploadMetadataSchema = z.object({
+  name: z.string().trim().min(2).max(160),
+  category: z.enum(['CAC registration', 'NERC licence or permit', 'Company identity or authorization', 'Proof of business address', 'Other supporting document']),
+}).strict();
+
 export const verificationSchema = z.object({
   status: z.enum(['Pending verification', 'Verified (platform)', 'Rejected', 'Suspended']), note: z.string().min(3).max(1000),
   documents: z.array(z.object({ name: z.string().min(1).max(200), type: z.string().min(1).max(100), reference: z.string().max(500).optional() })).max(20).default([]),

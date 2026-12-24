@@ -3,9 +3,8 @@ import { ApiError, api, formatDateTime, patch } from '../lib/api';
 import type { Provider } from '../lib/types';
 
 /** Authorized public-key management; never a consumer destination picker. */
-export function ProviderWalletForm({ provider, admin = false, onUpdated }: {
+export function ProviderWalletForm({ provider, onUpdated }: {
   provider: Provider;
-  admin?: boolean;
   onUpdated?: (provider: Provider) => void;
 }) {
   const [key, setKey] = useState(provider.stellarPublicKey ?? '');
@@ -28,7 +27,7 @@ export function ProviderWalletForm({ provider, admin = false, onUpdated }: {
       return reason instanceof Error ? reason.message : 'The server returned an unexpected error.';
     };
     try {
-      const result = await api<{ provider: Provider }>(admin ? `/admin/providers/${provider.id}/wallet` : '/provider/me/wallet', patch({
+      const result = await api<{ provider: Provider }>('/provider/me/wallet', patch({
         stellarPublicKey: requestedKey, stellarNetwork: 'testnet',
       }));
       onUpdated?.({ ...provider, ...result.provider });
@@ -40,9 +39,7 @@ export function ProviderWalletForm({ provider, admin = false, onUpdated }: {
       // A server can fail while building the response after the database write
       // has committed. Re-read the provider before telling the user it failed.
       try {
-        const current = admin
-          ? (await api<{ provider: Provider }>(`/providers/${provider.id}`)).provider
-          : (await api<{ provider: Provider }>('/provider/me')).provider;
+        const current = (await api<{ provider: Provider }>('/provider/me')).provider;
         onUpdated?.({ ...provider, ...current });
         setKey(current.stellarPublicKey ?? '');
         if ((current.stellarPublicKey ?? '').trim() === requestedKey) {
@@ -62,8 +59,8 @@ export function ProviderWalletForm({ provider, admin = false, onUpdated }: {
     <h2 className="text-lg font-bold text-forest-900">Stellar Testnet receiving wallet</h2>
     <p className="mt-1 text-xs leading-5 text-slate-500">Public address only. Never enter a secret key or recovery phrase. This authorized update records Testnet format/network validation; it does not independently verify ownership.</p>
     <form onSubmit={save} className="mt-4">
-      <label className="label" htmlFor={`${admin ? 'admin' : 'provider'}-wallet-${provider.id}`}>Provider receiving public address</label>
-      <input id={`${admin ? 'admin' : 'provider'}-wallet-${provider.id}`} className="input mt-1 font-mono" value={key} onChange={(event) => setKey(event.target.value)} placeholder="G… public address; leave blank to unregister" />
+      <label className="label" htmlFor={`provider-wallet-${provider.id}`}>Provider receiving public address</label>
+      <input id={`provider-wallet-${provider.id}`} className="input mt-1 font-mono" value={key} onChange={(event) => setKey(event.target.value)} placeholder="G… public address; leave blank to unregister" />
       <button className="btn-primary mt-3" disabled={saving}>{saving ? 'Saving…' : key.trim() ? 'Register & validate Testnet wallet' : 'Unregister receiving wallet'}</button>
     </form>
     <div className="mt-3 text-xs leading-5">
