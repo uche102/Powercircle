@@ -277,12 +277,27 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Horizon could not be reached.';
 }
 
-function horizonMemo(record: HorizonTransactionLike): string {
-  if (record.memo !== undefined && record.memo !== null) return memoText(record.memo);
-  if (typeof record.memo_bytes === 'string') {
-    try { return new TextDecoder().decode(Buffer.from(record.memo_bytes, 'base64')); } catch { return ''; }
-  }
-  return '';
+function decodeHorizonMemoBase64(value: string): string | undefined {
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length % 4 === 1) return undefined;
+  const unpadded = value.replace(/=+$/, '');
+  const padded = value + '='.repeat((4 - value.length % 4) % 4);
+  try {
+    const bytes = Buffer.from(padded, 'base64');
+    if (!bytes.length || bytes.toString('base64').replace(/=+$/, '') !== unpadded) return undefined;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch { return undefined; }
+}
+
+function horizonMemoMatches(record: HorizonTransactionLike, expected: string): boolean {
+  // Horizon's canonical memo text is normally returned as UTF-8, while
+  // memo_bytes is Base64. Some explorers/proxies expose the Base64 value in
+  // memo as well, so accept only an exact match after decoding either field.
+  const candidates = [record.memo, record.memo_bytes]
+    .filter((value): value is string | Uint8Array => value !== undefined && value !== null);
+  return candidates.some((value) => {
+    const text = memoText(value);
+    return text === expected || decodeHorizonMemoBase64(text) === expected;
+  });
 }
 
 function pending(txHash: string, message: string): Inspection {
@@ -300,7 +315,7 @@ async function inspectCanonical(payment: Payment, txHash: string, horizon: Horiz
     return { ...pending(hash, `Horizon could not confirm this transaction: ${errorMessage(error)}`), canSubmit: false };
   }
   if (record.hash !== hash) throw new DomainError('Horizon returned a different transaction hash.', 502);
-  if (record.source_account !== payment.stellarSource || horizonMemo(record) !== payment.stellarMemo) throw new DomainError('Canonical Horizon transaction source or memo does not match this payment.', 502);
+  if (record.source_account !== payment.stellarSource || !horizonMemoMatches(record, payment.stellarMemo!)) throw new DomainError('Canonical Horizon transaction source or memo does not match this payment.', 502);
   const ledger = Number(record.ledger);
   const ledgerValid = Number.isSafeInteger(ledger) && ledger > 0;
   if (record.successful === false) return { status: 'Failed', txHash: hash, ledger: ledgerValid ? ledger : undefined, message: 'Horizon confirms that this transaction failed on Stellar Testnet.', found: true, canSubmit: false };

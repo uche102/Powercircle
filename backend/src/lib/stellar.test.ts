@@ -206,6 +206,16 @@ describe('canonical Horizon verification', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('reconciles a canonical text memo exposed as Base64 by Horizon or an explorer adapter', async () => {
+    const transaction = buildTransaction({ sign: true });
+    const encodedMemo = Buffer.from(payment.stellarMemo!, 'utf8').toString('base64');
+    const { horizon } = horizonMock(transaction, {
+      record: canonicalRecord(transaction, { memo: encodedMemo, memo_bytes: encodedMemo }),
+    });
+    const result = await reconcileStellarPayment({ ...paymentFor(transaction), stellarTxHash: stellarTransactionHash(transaction) }, horizon);
+    expect(result.status).toBe('Verified');
+  });
+
   it('reconciles only the backend stored hash', async () => {
     const transaction = buildTransaction({ sign: true });
     const { horizon } = horizonMock(transaction);
