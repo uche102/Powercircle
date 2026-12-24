@@ -3,7 +3,7 @@ import { Account, Asset, Keypair, Memo, Networks, Operation, TransactionBuilder 
 import type { Payment, PaymentQuote } from '../types';
 import { DomainError } from './errors';
 import {
-  assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches, convertNgNToXlm,
+  assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches, convertNgNToXlm, estimateNgnFromXlm,
 } from './quotes';
 import { decodeAndValidateStellarPayment } from './stellar';
 
@@ -54,6 +54,13 @@ describe('NGN demonstration quotation precision', () => {
     vi.stubEnv('NGN_PER_XLM', '2000.00');
     expect(convertNgNToXlm(1000, undefined, NOW).amountXlm).toBe('0.5000000');
     expect(convertNgNToXlm(1000, '2000', NOW).amountXlm).toBe('0.5000000');
+  });
+
+  it('estimates NGN from XLM using exact arithmetic and rounds to kobo', () => {
+    expect(estimateNgnFromXlm('1000.0000000', '1500.00')).toBe('1500000.00');
+    expect(estimateNgnFromXlm('0.0000100', '1500.00')).toBe('0.02');
+    expect(estimateNgnFromXlm('0.0000004', '1500.00')).toBe('0.00');
+    expect(() => estimateNgnFromXlm('0', '1500.00')).toThrow(DomainError);
   });
 
   it('issues unique quote IDs and rejects amounts that round to zero', () => {

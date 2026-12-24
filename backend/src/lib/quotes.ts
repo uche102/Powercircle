@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Payment, PaymentQuote } from '../types.js';
 import { DomainError } from './errors.js';
 import {
-  formatStellarUnits, normalizeStellarAmount, STELLAR_MAX_UNITS, STELLAR_UNITS_PER_XLM,
+  formatStellarUnits, normalizeStellarAmount, stellarAmountToUnits, STELLAR_MAX_UNITS, STELLAR_UNITS_PER_XLM,
 } from './xlm.js';
 
 export const DEFAULT_DEMO_NGN_PER_XLM = '1500.00';
@@ -28,6 +28,17 @@ function parseRate(rate: string): { scaled: bigint; decimals: number } {
   const scaled = BigInt(whole + fraction);
   if (scaled <= 0n) throw new DomainError('The NGN-per-XLM demonstration rate must be positive.', 500);
   return { scaled, decimals: fraction.length };
+}
+
+/** Estimate the NGN equivalent for a manually chosen XLM amount, rounded to kobo. */
+export function estimateNgnFromXlm(amountXlm: string, rate: string = demonstrationNgNPerXlm()): string {
+  const units = stellarAmountToUnits(amountXlm);
+  const { scaled, decimals } = parseRate(rate);
+  const divisor = STELLAR_UNITS_PER_XLM * (10n ** BigInt(decimals));
+  const numerator = units * scaled * 100n;
+  let kobo = numerator / divisor;
+  if ((numerator % divisor) * 2n >= divisor) kobo += 1n;
+  return `${kobo / 100n}.${(kobo % 100n).toString().padStart(2, '0')}`;
 }
 
 /**

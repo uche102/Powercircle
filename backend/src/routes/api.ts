@@ -12,7 +12,8 @@ import {
   prepareWalletOwnershipChallenge, verifyWalletOwnershipChallenge, type StellarPaymentOutcome,
 } from '../lib/stellar.js';
 import {
-  assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches, quotePayload,
+  assertQuoteMatchesPayment, assertQuoteNotExpired, assertQuotePaymentMatches,
+  demonstrationNgNPerXlm, estimateNgnFromXlm, quotePayload,
 } from '../lib/quotes.js';
 import { formatStellarUnits, normalizeStellarAmount } from '../lib/xlm.js';
 import { requireAuth, requireRole, signSession, type AuthRequest } from '../middleware/auth.js';
@@ -26,7 +27,7 @@ import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
   complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, providerWalletSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
-  sorobanRecordSchema, sorobanRetrySchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
+  sorobanRecordSchema, sorobanRetrySchema, stellarEstimateSchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
   providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, requestMessageSchema, parse,
 } from '../lib/validation.js';
 
@@ -379,6 +380,16 @@ export function createApiRouter(store: Store): Router {
   authRouter.post('/payments/demo', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(z.object({ requestId: z.string().min(1) }), req.body);
     res.status(201).json({ payment: await store.createDemoPayment({ consumer: userOf(req), requestId: input.requestId }) });
+  }));
+  authRouter.post('/payments/stellar/estimate', requireRole('consumer'), asyncHandler(async (req, res) => {
+    const input = parse(stellarEstimateSchema, req.body);
+    const ngnPerXlm = demonstrationNgNPerXlm();
+    res.json({
+      amountXlm: input.amountXlm,
+      amountNgnEstimate: estimateNgnFromXlm(input.amountXlm, ngnPerXlm),
+      ngnPerXlm,
+      demonstrationOnly: true,
+    });
   }));
   authRouter.post('/payments/stellar/quote', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(stellarQuoteSchema, req.body);
