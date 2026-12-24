@@ -27,6 +27,32 @@ afterEach(async () => {
 });
 
 describe('provider verification document submission', () => {
+  it('shows Not verified instead of an empty initial pending record before any documents are submitted', async () => {
+    await act(async () => root.render(<ProviderVerificationDocuments records={[{
+      id: 'initial-empty-record', providerId: 'provider-1', status: 'Pending verification',
+      note: 'Awaiting platform document review.', documents: [], demo: false, createdAt: new Date().toISOString(),
+    }]} onSubmitted={vi.fn()} />));
+
+    expect(container.textContent).toContain('Not verified');
+    expect(container.textContent).toContain('No verification documents have been uploaded and submitted');
+    expect(container.textContent).not.toContain('Pending verification');
+    expect(container.textContent).not.toContain('Awaiting platform document review.');
+  });
+
+  it('shows pending review only for a record with submitted document evidence', async () => {
+    const document: ProviderVerificationDocument = {
+      id: 'd0c8a35d-d307-412a-a01e-9a36e6d97651', name: 'CAC certificate.pdf', category: 'CAC registration',
+      contentType: 'application/pdf', size: 100, storagePath: 'provider-1/d0c8a35d-d307-412a-a01e-9a36e6d97651.pdf', uploadedAt: new Date().toISOString(),
+    };
+    await act(async () => root.render(<ProviderVerificationDocuments records={[{
+      id: 'submitted-record', providerId: 'provider-1', status: 'Pending verification',
+      note: 'Provider documents submitted; awaiting platform review.', documents: [document], demo: false, createdAt: new Date().toISOString(),
+    }]} onSubmitted={vi.fn()} />));
+
+    expect(container.textContent).toContain('Pending verification');
+    expect(container.textContent).toContain('CAC certificate.pdf');
+  });
+
   it('uploads selected evidence privately and submits it for platform review', async () => {
     const document: ProviderVerificationDocument = {
       id: 'd0c8a35d-d307-412a-a01e-9a36e6d97651', name: 'CAC certificate.pdf', category: 'CAC registration',
