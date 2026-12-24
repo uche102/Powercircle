@@ -156,6 +156,34 @@ describe('payment API submission boundary (mocked network)', () => {
     expect(reconcileMock).toHaveBeenCalledWith(expect.objectContaining({ id: f.payment.id, stellarTxHash: f.txHash }));
   });
 
+  it('queues a Horizon refresh that overlaps payment submission instead of returning a processing conflict', async () => {
+    const f = await fixture();
+    await f.store.updatePayment(f.payment.id, {
+      status: 'Submitted', stellarTxHash: f.txHash, expectedStatus: 'Pending', expectedTxHash: null,
+    });
+    let releaseFirst!: () => void;
+    const firstCheckGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    reconcileMock
+      .mockImplementationOnce(async () => {
+        await firstCheckGate;
+        return { status: 'Verification pending', txHash: f.txHash, message: 'Still not indexed by Horizon.' };
+      })
+      .mockResolvedValueOnce({ status: 'Verified', txHash: f.txHash, ledger: 458, message: 'Horizon found the transaction.' });
+    const request = () => fetch(`${f.baseUrl}/payments/${f.payment.id}/stellar/reconcile`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}` },
+    });
+    const firstRequest = request();
+    await vi.waitFor(() => expect(reconcileMock).toHaveBeenCalledTimes(1));
+    const secondRequest = request();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseFirst();
+    const [first, second] = await Promise.all([firstRequest, secondRequest]);
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(200);
+    expect((await second.json()).payment).toMatchObject({ status: 'Verified', ledger: 458 });
+    expect(reconcileMock).toHaveBeenCalledTimes(2);
+  });
+
   it('records a canonical Horizon failure instead of leaving the payment pending', async () => {
     const f = await fixture();
     await f.store.updatePayment(f.payment.id, {

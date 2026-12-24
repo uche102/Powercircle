@@ -119,6 +119,9 @@ export class DemoStore implements Store {
     await this.addAudit(undefined, 'account.registered', `${input.role} account ${user.email}`);
     return publicUser(user);
   }
+  async createFirstAdmin(): Promise<User> {
+    throw new DomainError('Initial administrator setup is available only in PostgreSQL mode.', 503);
+  }
   async createProviderOwner(): Promise<User> {
     throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
   }

@@ -82,6 +82,7 @@ PowerCircle is a **two-service application**: a static Vite frontend and a Node/
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `AUTH_SECRET` | Production/PostgreSQL | Stable signing secret for bearer sessions; minimum 32 characters |
+| `ADMIN_SETUP_TOKEN`, `ADMIN_SETUP_EMAIL` | One-time initial administrator provisioning | High-entropy backend-only bootstrap token and server-configured first-admin email; remove the token immediately after the first admin is created. See [admin setup](docs/ADMIN_SETUP.md). |
 | `PROVIDER_OWNER_SETUP_TOKEN` | One-time owner provisioning | Out-of-band, high-entropy, single-use setup token; unset immediately after account claim |
 | `DATABASE_URL` | PostgreSQL mode | Runtime PostgreSQL connection string; unset selects the labelled non-persistent demo mode |
 | `DIRECT_URL` | Optional for Prisma CLI | Direct migration/introspection connection string; takes precedence over `DATABASE_URL` in `prisma.config.ts`, never used by the runtime adapter |
@@ -97,6 +98,8 @@ PowerCircle is a **two-service application**: a static Vite frontend and a Node/
 | `STELLAR_RPC_URL`, `SOROBAN_CONTRACT_ID` | Optional Soroban reads/reconciliation | Deployed Testnet contract and RPC endpoint |
 | `SOROBAN_RPC_TIMEOUT_MS` | Optional Soroban setting | RPC timeout in milliseconds; defaults to 15000 |
 | `SOROBAN_OPERATOR_PUBLIC_KEY`, `SOROBAN_OPERATOR_SECRET` | Optional Soroban writes | Authorized backend identity; keep the secret in a secret manager |
+
+The first production administrator is provisioned through a separate one-time PostgreSQL-only bootstrap, not public signup: configure `ADMIN_SETUP_TOKEN` and `ADMIN_SETUP_EMAIL` as backend secrets, call `POST /api/auth/admin/setup` over HTTPS, then immediately remove the token and sign in through the regular login page. The database permits only the initial administrator through this flow; subsequent admin access must be managed through an authorized database-operator procedure. Follow [the admin setup runbook](docs/ADMIN_SETUP.md) and never put credentials or tokens in source control or chat.
 
 The shared provider-owner account is provisioned only after the fresh-database migration. Generate a high-entropy `PROVIDER_OWNER_SETUP_TOKEN` out of band, set it as a backend secret, and deliver it to the authorized owner over a separate secure channel. The owner visits `/provider-owner/setup`, enters that token and chooses a password (12+ characters); the API hashes the password, creates the single `nwakoruche192@gmail.com` provider login, and attaches it to all six listings. The setup token is never persisted in the database and can only claim the account once; unset it immediately after setup. Do not put the token or password in source control or chat. The provider workspace has a listing selector; server-side ownership checks authorize only listings attached to that shared account.
 

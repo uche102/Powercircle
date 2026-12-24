@@ -26,6 +26,8 @@ afterEach(async () => {
   if (server) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
   server = undefined;
   delete process.env.PROVIDER_OWNER_SETUP_TOKEN;
+  delete process.env.ADMIN_SETUP_TOKEN;
+  delete process.env.ADMIN_SETUP_EMAIL;
 });
 
 function transactionalDb(db: any) {
@@ -131,6 +133,36 @@ describe('consumer wallet ownership and persistence', () => {
     expect(unauthorized.status).toBe(404);
     const wrongNetwork = await post<{ error: string }>(base, '/wallets/challenge', { publicKey: key.publicKey(), network: 'public', adapter: 'VARIAL' }, signSession(one));
     expect(wrongNetwork.response.status).toBe(400);
+  });
+});
+
+describe('initial administrator setup', () => {
+  it('creates only the server-configured first admin, then rejects repeats and public admin signup', async () => {
+    const setupToken = randomBytes(48).toString('base64url');
+    const password = randomBytes(24).toString('base64url');
+    process.env.ADMIN_SETUP_TOKEN = setupToken;
+    process.env.ADMIN_SETUP_EMAIL = 'first-admin@example.com';
+    let admin: any = null;
+    const db: any = {
+      $queryRaw: async () => [{}],
+      $transaction: (callback: (tx: any) => Promise<unknown>) => callback(db),
+      user: {
+        findFirst: async () => admin ? { id: admin.id } : null,
+        create: async ({ data }: any) => { admin = { id: 'initial-admin', ...data, role: 'ADMIN', createdAt: new Date() }; return admin; },
+      },
+      auditLog: { create: async () => ({}) },
+    };
+    const base = await startApi(new PrismaStore(db));
+    const setup = await post<{ user: { email: string; role: string; passwordHash?: string }; token?: string }>(base, '/auth/admin/setup', { name: 'First Administrator', password, setupToken });
+    expect(setup.response.status).toBe(201);
+    expect(setup.data.user).toMatchObject({ email: 'first-admin@example.com', role: 'admin' });
+    expect(setup.data.user.passwordHash).toBeUndefined();
+    expect(setup.data.token).toBeUndefined();
+
+    const repeated = await post<{ error: string }>(base, '/auth/admin/setup', { name: 'Another Admin', password, setupToken });
+    expect(repeated.response.status).toBe(409);
+    const publicAdminSignup = await post<{ error: string }>(base, '/auth/register', { name: 'Public Admin', email: 'public-admin@example.com', password, role: 'admin' });
+    expect(publicAdminSignup.response.status).toBe(400);
   });
 });
 
