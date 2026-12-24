@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { ErrorState } from '../components/ui';
-import { api, json } from '../lib/api';
+import { api, ApiError, json } from '../lib/api';
 
 export default function AdminSetupPage() {
   const [name, setName] = useState('');
@@ -20,7 +20,9 @@ export default function AdminSetupPage() {
       setCreatedEmail(result.user.email);
       setPassword(''); setSetupToken('');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Initial administrator setup failed.');
+      const message = reason instanceof Error ? reason.message : 'Initial administrator setup failed.';
+      const referenceId = reason instanceof ApiError ? reason.referenceId : undefined;
+      setError(referenceId ? `${message} Reference ID: ${referenceId}` : message);
     } finally { setBusy(false); }
   };
 

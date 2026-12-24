@@ -399,7 +399,7 @@ export class PrismaStore implements Store {
     try {
       return await this.db.$transaction(async (tx: any) => {
         // Serialize setup attempts so concurrent first-admin requests cannot both pass the empty check.
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(706201812241)`;
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(706201812241) IS NULL AS lock_acquired`;
         const existing = await tx.user.findFirst({ where: { role: 'ADMIN' }, select: { id: true } });
         if (existing) throw new DomainError('Initial administrator setup has already been completed.', 409);
         const record = await tx.user.create({
