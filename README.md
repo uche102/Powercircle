@@ -193,7 +193,7 @@ The contract source includes tests for authorization, lifecycle and payment tran
 
 ## Verification and regulation
 
-New provider listings start as **Pending verification**. Providers can submit supporting files from their provider profile; configure the private Supabase Storage bucket and backend-only credentials as described in [`docs/PROVIDER_VERIFICATION_STORAGE.md`](docs/PROVIDER_VERIFICATION_STORAGE.md). **Verified (platform)** means supporting information was reviewed by PowerCircle; it does not mean regulator-approved. Mini-grid operators, licensed distributors, solar installers and other energy providers have distinct roles and must not be conflated.
+New provider listings start as **Pending verification**. Providers can submit supporting files from their provider profile; configure the private Supabase Storage bucket and backend-only credentials as described in [`docs/PROVIDER_VERIFICATION_STORAGE.md`](docs/PROVIDER_VERIFICATION_STORAGE.md). A real provider cannot display **Verified (platform)** until at least one private verification document has been submitted and an authorized reviewer approves it. **Verified (platform)** means supporting information was reviewed by PowerCircle; it does not mean regulator-approved. Mini-grid operators, licensed distributors, solar installers and other energy providers have distinct roles and must not be conflated.
 
 Request lifecycle is **Pending, Accepted, Rejected, Active, Completed, Cancelled**. Acceptance does not claim physical connection or electricity delivery.
 

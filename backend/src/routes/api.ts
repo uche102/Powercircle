@@ -51,6 +51,41 @@ const providerPayload = (provider: Provider): Provider => {
   };
 };
 const providerOwnerPayload = (provider: Provider): Provider => ({ ...providerPayload(provider), contactPhone: provider.contactPhone });
+const verificationDocumentExtensions = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' } as const;
+function hasSubmittedPrivateVerificationDocument(records: Awaited<ReturnType<Store['listVerificationRecords']>>, providerId: string) {
+  return records.some((record) => Array.isArray(record.documents) && record.documents.some((document) => {
+    if (!document || typeof document !== 'object' || !('id' in document) || typeof document.id !== 'string'
+      || !('storagePath' in document) || typeof document.storagePath !== 'string'
+      || !('contentType' in document) || typeof document.contentType !== 'string'
+      || !('size' in document) || typeof document.size !== 'number' || document.size <= 0) return false;
+    const extension = verificationDocumentExtensions[document.contentType as keyof typeof verificationDocumentExtensions];
+    return Boolean(extension && document.storagePath === `${providerId}/${document.id}.${extension}`);
+  }));
+}
+async function providerWithDocumentGatedVerification(store: Store, provider: Provider): Promise<Provider> {
+  if (provider.demo || !['Pending verification', 'Verified (platform)'].includes(provider.verification)) return provider;
+  let hasDocument = false;
+  try {
+    const records = await store.listVerificationRecords(provider.id);
+    hasDocument = hasSubmittedPrivateVerificationDocument(records, provider.id);
+  } catch {
+    // Fail closed: missing/unavailable verification storage must never produce a Verified display.
+  }
+  if (hasDocument) return provider;
+  return { ...provider, verification: 'Not verified' };
+}
+async function requestWithCurrentProviderVerification(store: Store, request: Awaited<ReturnType<Store['listRequests']>>[number]) {
+  const provider = await store.getProvider(request.providerId);
+  if (!provider) return request;
+  const current = await providerWithDocumentGatedVerification(store, provider);
+  return { ...request, providerVerification: current.verification };
+}
+async function paymentWithCurrentProviderVerification(store: Store, payment: Payment) {
+  const provider = await store.getProvider(payment.providerId);
+  if (!provider) return payment;
+  const current = await providerWithDocumentGatedVerification(store, provider);
+  return { ...payment, providerVerification: current.verification };
+}
 const verificationFileTypes = {
   'application/pdf': { extension: 'pdf', matches: (bytes: Buffer) => bytes.subarray(0, 5).toString('ascii') === '%PDF-' },
   'image/jpeg': { extension: 'jpg', matches: (bytes: Buffer) => bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff },
@@ -87,8 +122,13 @@ function withIndicativeNgnEstimates(payments: Payment[]): Payment[] {
 }
 
 async function adminOverview(store: Store, admin: User) {
-  const [providers, users, requests, subscriptions, payments, complaints, audit, verificationRecords] = await Promise.all([
+  const [storedProviders, users, storedRequests, subscriptions, storedPayments, complaints, audit, verificationRecords] = await Promise.all([
     store.listProviders(), store.listUsers(), store.listRequests(admin), store.listSubscriptions(admin), store.listPayments(admin), store.listComplaints(admin), store.listAuditLogs(), store.listVerificationRecords(),
+  ]);
+  const [providers, requests, payments] = await Promise.all([
+    Promise.all(storedProviders.map((provider) => providerWithDocumentGatedVerification(store, provider))),
+    Promise.all(storedRequests.map((request) => requestWithCurrentProviderVerification(store, request))),
+    Promise.all(storedPayments.map((payment) => paymentWithCurrentProviderVerification(store, payment))),
   ]);
   return {
     providers, users, requests, subscriptions, payments, complaints, audit, verificationRecords,
@@ -262,7 +302,8 @@ export function createApiRouter(store: Store): Router {
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
   router.get('/marketplace/stats', asyncHandler(async (_req, res) => {
     const providers = await store.listProviders();
-    res.json({ providers: providers.length, locations: new Set(providers.flatMap((provider) => provider.serviceAreas.map((area) => area.state))).size, verified: providers.filter((provider) => provider.verification === 'Verified (platform)').length, demo: store.mode === 'demo' || containsDemoProviders(providers) });
+    const displayProviders = await Promise.all(providers.map((provider) => providerWithDocumentGatedVerification(store, provider)));
+    res.json({ providers: displayProviders.length, locations: new Set(displayProviders.flatMap((provider) => provider.serviceAreas.map((area) => area.state))).size, verified: displayProviders.filter((provider) => provider.verification === 'Verified (platform)').length, demo: store.mode === 'demo' || containsDemoProviders(displayProviders) });
   }));
   router.get('/providers', asyncHandler(async (req, res) => {
     const providers = await store.listProviders({
@@ -277,14 +318,15 @@ export function createApiRouter(store: Store): Router {
       customer: typeof req.query.customer === 'string' ? req.query.customer : undefined,
       billing: typeof req.query.billing === 'string' ? req.query.billing : undefined,
     });
-    const payload = providers.map(providerPayload);
+    const displayProviders = await Promise.all(providers.map((provider) => providerWithDocumentGatedVerification(store, provider)));
+    const payload = displayProviders.map(providerPayload);
     res.json({ providers: payload, demo: store.mode === 'demo' || containsDemoProviders(payload) });
   }));
   router.get('/providers/:id', asyncHandler(async (req, res) => {
     const provider = await store.getProvider(req.params.id);
     if (!provider) throw new DomainError('Provider not found.', 404);
-    const reviews = await store.listReviews(provider.id);
-    res.json({ provider: providerPayload(provider), reviews, demo: store.mode === 'demo' || provider.demo });
+    const [displayProvider, reviews] = await Promise.all([providerWithDocumentGatedVerification(store, provider), store.listReviews(provider.id)]);
+    res.json({ provider: providerPayload(displayProvider), reviews, demo: store.mode === 'demo' || provider.demo });
   }));
 
   router.post('/auth/provider-owner/setup', asyncHandler(async (req, res) => {
@@ -374,7 +416,8 @@ export function createApiRouter(store: Store): Router {
     res.json({ wallet: await store.disconnectConsumerWallet(userOf(req).id, req.params.walletId) });
   }));
   authRouter.get('/provider/listings', requireRole('provider'), asyncHandler(async (req, res) => {
-    res.json({ providers: await store.listProviderListings(userOf(req).id) });
+    const listings = await store.listProviderListings(userOf(req).id);
+    res.json({ providers: await Promise.all(listings.map((provider) => providerWithDocumentGatedVerification(store, provider))) });
   }));
   authRouter.patch('/account/location', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(locationSchema, req.body);
@@ -383,17 +426,26 @@ export function createApiRouter(store: Store): Router {
   authRouter.get('/dashboard', asyncHandler(async (req, res) => {
     const user = userOf(req);
     if (user.role === 'admin') return res.json(await adminOverview(store, user));
-    const [requests, subscriptions, storedPayments] = await Promise.all([store.listRequests(user), store.listSubscriptions(user), store.listPayments(user)]);
-    const payments = withIndicativeNgnEstimates(storedPayments);
-    const provider = user.role === 'provider' ? await store.getProviderByUser(user.id, selectedProviderId(req)) : undefined;
+    const [storedRequests, subscriptions, storedPayments] = await Promise.all([store.listRequests(user), store.listSubscriptions(user), store.listPayments(user)]);
+    const [requests, paymentsWithCurrentVerification] = await Promise.all([
+      Promise.all(storedRequests.map((request) => requestWithCurrentProviderVerification(store, request))),
+      Promise.all(storedPayments.map((payment) => paymentWithCurrentProviderVerification(store, payment))),
+    ]);
+    const payments = withIndicativeNgnEstimates(paymentsWithCurrentVerification);
+    const storedProvider = user.role === 'provider' ? await store.getProviderByUser(user.id, selectedProviderId(req)) : undefined;
+    const provider = storedProvider ? await providerWithDocumentGatedVerification(store, storedProvider) : undefined;
     res.json({ user, provider, requests, subscriptions, payments, stats: { requests: requests.length, activeRequests: requests.filter((request) => ['Accepted', 'Active'].includes(request.status)).length, subscriptions: subscriptions.filter((item) => item.status === 'Active').length, payments: payments.length } });
   }));
 
   authRouter.post('/requests', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(requestSchema, req.body);
-    res.status(201).json({ request: await store.createRequest({ consumer: userOf(req), ...input }) });
+    const request = await store.createRequest({ consumer: userOf(req), ...input });
+    res.status(201).json({ request: await requestWithCurrentProviderVerification(store, request) });
   }));
-  authRouter.get('/requests', asyncHandler(async (req, res) => res.json({ requests: await store.listRequests(userOf(req)) })));
+  authRouter.get('/requests', asyncHandler(async (req, res) => {
+    const requests = await store.listRequests(userOf(req));
+    res.json({ requests: await Promise.all(requests.map((request) => requestWithCurrentProviderVerification(store, request))) });
+  }));
   authRouter.get('/requests/:id/messages', requireRole('consumer', 'provider'), asyncHandler(async (req, res) => {
     res.json({ messages: await store.listRequestMessages(req.params.id, userOf(req)) });
   }));
@@ -403,14 +455,19 @@ export function createApiRouter(store: Store): Router {
   }));
   authRouter.patch('/requests/:id/status', asyncHandler(async (req, res) => {
     const input = parse(statusSchema, req.body);
-    res.json({ request: await store.transitionRequest(req.params.id, input.status, userOf(req)) });
+    const request = await store.transitionRequest(req.params.id, input.status, userOf(req));
+    res.json({ request: await requestWithCurrentProviderVerification(store, request) });
   }));
   authRouter.get('/subscriptions', asyncHandler(async (req, res) => res.json({ subscriptions: await store.listSubscriptions(userOf(req)) })));
   authRouter.patch('/subscriptions/:id/status', requireRole('consumer', 'provider', 'admin'), asyncHandler(async (req, res) => {
     const input = parse(subscriptionStatusSchema, req.body);
     res.json({ subscription: await store.updateSubscription(req.params.id, input.status, userOf(req)) });
   }));
-  authRouter.get('/payments', asyncHandler(async (req, res) => res.json({ payments: withIndicativeNgnEstimates(await store.listPayments(userOf(req))) })));
+  authRouter.get('/payments', asyncHandler(async (req, res) => {
+    const payments = await store.listPayments(userOf(req));
+    const currentVerificationPayments = await Promise.all(payments.map((payment) => paymentWithCurrentProviderVerification(store, payment)));
+    res.json({ payments: withIndicativeNgnEstimates(currentVerificationPayments) });
+  }));
   authRouter.post('/payments/demo', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(z.object({ requestId: z.string().min(1) }), req.body);
     res.status(201).json({ payment: await store.createDemoPayment({ consumer: userOf(req), requestId: input.requestId }) });
@@ -818,19 +875,19 @@ export function createApiRouter(store: Store): Router {
   authRouter.get('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
     const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
     if (!provider) throw new DomainError('Provider profile not found.', 404);
-    res.json({ provider: providerOwnerPayload(provider) });
+    res.json({ provider: providerOwnerPayload(await providerWithDocumentGatedVerification(store, provider)) });
   }));
   authRouter.patch('/provider/me', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerInputSchema, req.body);
     const provider = await store.updateProvider(userOf(req).id, input, selectedProviderId(req));
-    res.json({ provider: providerOwnerPayload(provider) });
+    res.json({ provider: providerOwnerPayload(await providerWithDocumentGatedVerification(store, provider)) });
   }));
   authRouter.patch('/provider/me/wallet', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(providerWalletSchema, req.body);
     const provider = await store.updateProviderWallet({
       userId: userOf(req).id, providerId: selectedProviderId(req), actor: userOf(req), stellarPublicKey: input.stellarPublicKey, stellarNetwork: input.stellarNetwork,
     });
-    res.json({ provider: providerPayload(provider) });
+    res.json({ provider: providerPayload(await providerWithDocumentGatedVerification(store, provider)) });
   }));
   authRouter.get('/provider/me/verification', requireRole('provider'), asyncHandler(async (req, res) => {
     const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
@@ -950,7 +1007,7 @@ export function createApiRouter(store: Store): Router {
     const provider = await store.updateProviderWallet({
       providerId: req.params.id, actor: userOf(req), stellarPublicKey: input.stellarPublicKey, stellarNetwork: input.stellarNetwork,
     });
-    res.json({ provider: providerPayload(provider) });
+    res.json({ provider: providerPayload(await providerWithDocumentGatedVerification(store, provider)) });
   }));
   authRouter.get('/admin/providers/:providerId/verification/documents/:documentId', requireRole('admin'), asyncHandler(async (req, res) => {
     const provider = await store.getProvider(req.params.providerId);
@@ -977,7 +1034,13 @@ export function createApiRouter(store: Store): Router {
   authRouter.patch('/admin/providers/:id/verification', requireRole('admin'), asyncHandler(async (req, res) => {
     const input = parse(verificationSchema, req.body);
     const documents = input.documents ?? [];
-    if (input.status === 'Verified (platform)' && documents.length === 0) throw new DomainError('Add supporting document metadata before platform verification.', 400);
+    if (input.status === 'Verified (platform)') {
+      if (documents.length === 0) throw new DomainError('Add supporting document metadata before platform verification.', 400);
+      const submittedRecords = await store.listVerificationRecords(req.params.id);
+      if (!hasSubmittedPrivateVerificationDocument(submittedRecords, req.params.id)) {
+        throw new DomainError('A provider must upload and submit at least one verification document before being marked verified.', 400);
+      }
+    }
     res.json({ provider: await store.verifyProvider({ providerId: req.params.id, ...input, documents, reviewer: userOf(req) }) });
   }));
   authRouter.patch('/admin/complaints/:id', requireRole('admin'), asyncHandler(async (req, res) => {

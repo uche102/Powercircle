@@ -16,7 +16,7 @@ Provider verification uploads use a **private Supabase Storage bucket**. Documen
 
 Providers can submit CAC registration, a NERC licence/permit where applicable, company identity/authorization, proof of business address, or other supporting documents from **Provider workspace → Profile & verification**. PDF, JPG, and PNG files are accepted, up to 10 MB each. File signatures are checked by the API. Objects are stored under a provider-specific path and can only be fetched by that authenticated provider through the API. The service-role credential is never returned to the browser.
 
-A document submission sets the provider status to **Pending verification**. Submitting files does not itself approve a provider, prove a licence is current, or mean that PowerCircle independently verified a regulatory claim. Platform review is separate from regulator licensing. Do not upload wallet secrets, recovery phrases, or unnecessary customer/personal data.
+A document submission sets the provider status to **Pending verification**. The public site will not show a real provider as **Verified (platform)** unless a private document was actually uploaded and submitted, and an authorized reviewer approved it. Submitting files does not itself approve a provider, prove a licence is current, or mean that PowerCircle independently verified a regulatory claim. Platform review is separate from regulator licensing. Do not upload wallet secrets, recovery phrases, or unnecessary customer/personal data.
 
 ## Restricted internal review
 
