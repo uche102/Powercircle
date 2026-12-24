@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { DashboardShell } from '../components/DashboardShell';
 import { PaymentPanel } from '../components/PaymentPanel';
@@ -35,6 +35,9 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
   const [directProviderId, setDirectProviderId] = useState('');
   const [providersLoading, setProvidersLoading] = useState(false);
   const [providersError, setProvidersError] = useState('');
+  const paymentsRef = useRef<Payment[]>(payments);
+  const autoReconcileInFlight = useRef(new Set<string>());
+  paymentsRef.current = payments;
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -45,6 +48,52 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { if (user?.role === role) load(); }, [user, role, load]);
+  useEffect(() => {
+    if (role !== 'consumer' || user?.role !== 'consumer') return;
+    let active = true;
+    const reconcilePendingPayments = async () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      const pending = paymentsRef.current.filter((payment) =>
+        !payment.demo && Boolean(payment.stellarTxHash)
+        && ['Pending', 'Submitted', 'Verification pending'].includes(payment.status),
+      );
+      await Promise.all(pending.map(async (payment) => {
+        if (autoReconcileInFlight.current.has(payment.id)) return;
+        autoReconcileInFlight.current.add(payment.id);
+        try {
+          const result = await api<ReconcileResult>(`/payments/${payment.id}/stellar/reconcile`, { method: 'POST' });
+          if (!active) return;
+          setPayments((current) => current.map((item) => {
+            if (item.id !== result.payment.id) return item;
+            const updated = result.payment;
+            return item.status === updated.status && item.ledger === updated.ledger
+              && item.stellarTxHash === updated.stellarTxHash ? item : updated;
+          }));
+          if (result.payment.status !== payment.status && ['Verified', 'Failed'].includes(result.payment.status)) {
+            setNotice(result.payment.status === 'Verified'
+              ? 'Horizon confirmed this Testnet payment.'
+              : 'Horizon confirmed this Testnet payment failed.');
+          }
+        } catch {
+          // Keep the current status; transient Horizon/RPC errors are retried on the next pass.
+        } finally {
+          autoReconcileInFlight.current.delete(payment.id);
+        }
+      }));
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') void reconcilePendingPayments(); };
+    const interval = window.setInterval(() => { void reconcilePendingPayments(); }, 15_000);
+    const initialCheck = window.setTimeout(() => { void reconcilePendingPayments(); }, 5_000);
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.clearTimeout(initialCheck);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [role, user?.role]);
   useEffect(() => {
     api<{ soroban?: { configured: boolean; writeConfigured: boolean } }>('/health')
       .then((result) => setSorobanConfigured(Boolean(result.soroban?.writeConfigured)))
@@ -137,7 +186,7 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
                 </div>}
           </td>
           <td className="px-5 py-4 text-xs text-slate-600">{payment.demo ? 'Demo only' : 'Stellar Testnet · simulated value'}<br />{payment.asset}{payment.stellarSource && <span className="mt-1 block max-w-44 break-all font-mono text-[10px] text-slate-400">From {payment.stellarSource}</span>}</td>
-          <td className="px-5 py-4"><StatusBadge status={payment.status} /><p className="mt-1 text-[10px] text-slate-500">{payment.demo ? 'Demo — no chain verification' : payment.status === 'Verified' ? 'Horizon verified' : payment.status === 'Failed' ? 'Failed — not verified' : ['Pending', 'Submitted', 'Verification pending'].includes(payment.status) ? 'Pending / outcome not verified' : 'Not chain verified'}</p>{payment.soroban && <p className="mt-1 text-[10px] text-slate-500">Soroban: {payment.soroban.status}{payment.soroban.status === 'Verified' ? ' (contract record only)' : ''}</p>}</td>
+          <td className="px-5 py-4"><StatusBadge status={payment.status} /><p className="mt-1 text-[10px] text-slate-500">{payment.demo ? 'Demo — no chain verification' : payment.status === 'Verified' ? 'Horizon verified' : payment.status === 'Failed' ? 'Failed — not verified' : ['Pending', 'Submitted', 'Verification pending'].includes(payment.status) ? 'Outcome pending · auto-checking Horizon' : 'Not chain verified'}</p>{payment.soroban && <p className="mt-1 text-[10px] text-slate-500">Soroban: {payment.soroban.status}{payment.soroban.status === 'Verified' ? ' (contract record only)' : ''}</p>}</td>
           <td className="px-5 py-4">{payment.soroban ? <><StatusBadge status={payment.soroban.status} /><p className="mt-1 max-w-44 truncate font-mono text-[10px] text-slate-500" title={payment.soroban.reference}>{payment.soroban.reference}</p>{payment.soroban.invocationHash && <a className="mt-1 block max-w-44 truncate font-mono text-[10px] text-forest-600 hover:underline" href={stellarExplorer(payment.soroban.invocationHash)} target="_blank" rel="noreferrer">Soroban invocation {payment.soroban.invocationHash.slice(0, 10)}… ↗</a>}<button className="mt-2 text-[11px] font-bold text-forest-700 hover:underline" onClick={() => toggleHistory(payment)}>{historyOpen === payment.id ? 'Hide invocation history' : 'View invocation history'}</button>{historyOpen === payment.id && <div className="mt-2 max-w-64 rounded-lg bg-slate-50 p-2 text-[10px] leading-4 text-slate-600">{historyLoading === payment.id ? 'Loading…' : history?.length ? history.map((invocation) => <div key={invocation.id} className="mb-2 border-b border-slate-200 pb-2 last:border-0"><p className="font-bold">{invocation.status}{invocation.requestedStatus ? ` · requested ${invocation.requestedStatus}` : ''}</p><p className="break-all font-mono">{invocation.invocationHash}</p><p>{formatDate(invocation.createdAt)}{invocation.ledger ? ` · ledger ${invocation.ledger}` : ''}</p>{invocation.error && <p className="text-red-600">{invocation.error}</p>}</div>) : <p>No Soroban invocations recorded.</p>}</div>}</> : <span className="text-xs text-slate-400">{isDirectPayment(payment) ? 'Request-linked only' : 'Not recorded'}</span>}</td>
           <td className="px-5 py-4 text-xs text-slate-500"><p>Created {formatDate(payment.createdAt)}</p>{payment.updatedAt && <p className="mt-1 text-[10px] text-slate-400">Updated {formatDate(payment.updatedAt)}</p>}</td>
           {role === 'consumer' && <td className="px-5 py-4"><div className="flex max-w-44 flex-col gap-2">{canCheck && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment)}>{checking === payment.id ? 'Checking…' : 'Check Horizon'}</button>}{canCheckBoth && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => reconcile(payment, true)}>{checking === payment.id ? 'Checking…' : 'Check Horizon + Soroban'}</button>}{canRecordSoroban && <button className="btn-ghost !px-3 !py-1.5 !text-xs" disabled={checking === payment.id} onClick={() => recordSoroban(payment)}>{checking === payment.id ? 'Submitting…' : 'Record Soroban reference'}</button>}{!canCheck && !canRecordSoroban && <span className="text-xs text-slate-400">—</span>}</div></td>}
