@@ -273,19 +273,31 @@ describe('PaymentPanel wallet integration', () => {
     { status: 'Verification pending' as PaymentStatus, label: 'Verification pending' },
     { status: 'Failed' as PaymentStatus, label: 'Failed' },
   ])('keeps the hash and Testnet Explorer link visible for $label outcomes', async ({ status, label }) => {
+    let reconciliationCalls = 0;
     mocks.api.mockImplementation(async (path: string) => {
       if (path === '/payments/stellar/prepare') return prepared;
       if (path === '/payments/payment-1/stellar/submit') return { payment: payment(status), txHash: HASH };
+      if (path === '/payments/payment-1/stellar/reconcile') {
+        reconciliationCalls += 1;
+        if (status === 'Verification pending' && reconciliationCalls === 1) throw new Error('Horizon is still indexing this transaction.');
+        return { payment: payment('Verified'), txHash: HASH, message: 'Horizon confirmed this Testnet payment.' };
+      }
       throw new Error(`Unexpected API path: ${path}`);
     });
     await connectAndPrepare();
     await reviewAndSign();
+    if (status === 'Verification pending') await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)); });
 
     expect(container.textContent).toContain(label);
     expect(container.textContent).toContain(HASH);
     expect(container.querySelector(`a[href="${EXPLORER_URL}"]`)).not.toBeNull();
     if (status === 'Failed') expect(container.textContent).toContain('No verified payment was recorded');
-    else expect(container.textContent).toContain('outcome is not yet known');
+    else {
+      expect(container.textContent).toContain('outcome is not yet known');
+      await click(button('Check Horizon status'));
+      expect(container.textContent).toContain('Stellar Testnet transaction independently verified');
+      expect(mocks.api.mock.calls.filter(([path]) => path === '/payments/payment-1/stellar/submit')).toHaveLength(1);
+    }
   });
 
   it('shows the NGN quotation and binds the quote ID to submission', async () => {

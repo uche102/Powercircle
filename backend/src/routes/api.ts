@@ -63,6 +63,22 @@ function sorobanPayload(payment: Payment, outcome: SorobanOperationOutcome) {
   };
 }
 
+function withIndicativeNgnEstimates(payments: Payment[]): Payment[] {
+  return payments.map((payment) => {
+    if (payment.demo || payment.asset !== 'XLM' || payment.amountNGN !== null
+      || payment.paymentType !== 'direct' || payment.planId || payment.stellarQuoteId) return payment;
+    const savedRate = payment.stellarNgNPerXlm;
+    const rate = savedRate ?? demonstrationNgNPerXlm();
+    const amountXlm = payment.stellarActualXlm ?? payment.amountAsset;
+    return {
+      ...payment,
+      stellarNgnEstimate: estimateNgnFromXlm(amountXlm, rate),
+      stellarNgnEstimateRate: rate,
+      stellarNgnEstimateRateBasis: savedRate ? 'saved demo rate' : 'current demo rate',
+    };
+  });
+}
+
 async function adminOverview(store: Store, admin: User) {
   const [providers, users, requests, subscriptions, payments, complaints, audit, verificationRecords] = await Promise.all([
     store.listProviders(), store.listUsers(), store.listRequests(admin), store.listSubscriptions(admin), store.listPayments(admin), store.listComplaints(admin), store.listAuditLogs(), store.listVerificationRecords(),
@@ -350,7 +366,8 @@ export function createApiRouter(store: Store): Router {
   authRouter.get('/dashboard', asyncHandler(async (req, res) => {
     const user = userOf(req);
     if (user.role === 'admin') return res.json(await adminOverview(store, user));
-    const [requests, subscriptions, payments] = await Promise.all([store.listRequests(user), store.listSubscriptions(user), store.listPayments(user)]);
+    const [requests, subscriptions, storedPayments] = await Promise.all([store.listRequests(user), store.listSubscriptions(user), store.listPayments(user)]);
+    const payments = withIndicativeNgnEstimates(storedPayments);
     const provider = user.role === 'provider' ? await store.getProviderByUser(user.id, selectedProviderId(req)) : undefined;
     res.json({ user, provider, requests, subscriptions, payments, stats: { requests: requests.length, activeRequests: requests.filter((request) => ['Accepted', 'Active'].includes(request.status)).length, subscriptions: subscriptions.filter((item) => item.status === 'Active').length, payments: payments.length } });
   }));
@@ -376,7 +393,7 @@ export function createApiRouter(store: Store): Router {
     const input = parse(subscriptionStatusSchema, req.body);
     res.json({ subscription: await store.updateSubscription(req.params.id, input.status, userOf(req)) });
   }));
-  authRouter.get('/payments', asyncHandler(async (req, res) => res.json({ payments: await store.listPayments(userOf(req)) })));
+  authRouter.get('/payments', asyncHandler(async (req, res) => res.json({ payments: withIndicativeNgnEstimates(await store.listPayments(userOf(req))) })));
   authRouter.post('/payments/demo', requireRole('consumer'), asyncHandler(async (req, res) => {
     const input = parse(z.object({ requestId: z.string().min(1) }), req.body);
     res.status(201).json({ payment: await store.createDemoPayment({ consumer: userOf(req), requestId: input.requestId }) });

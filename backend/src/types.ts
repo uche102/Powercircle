@@ -232,6 +232,10 @@ export interface Payment {
   stellarQuoteCreatedAt?: string;
   stellarQuoteExpiresAt?: string;
   stellarNgNPerXlm?: string;
+  /** Computed history-only equivalent; never an NGN payment or settlement. */
+  stellarNgnEstimate?: string;
+  stellarNgnEstimateRate?: string;
+  stellarNgnEstimateRateBasis?: 'saved demo rate' | 'current demo rate';
   stellarQuotedXlm?: string;
   /** Filled from the signed envelope immediately before submission. */
   stellarActualXlm?: string;

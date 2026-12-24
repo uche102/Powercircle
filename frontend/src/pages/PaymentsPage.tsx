@@ -5,7 +5,7 @@ import { PaymentPanel } from '../components/PaymentPanel';
 import { ProviderWalletTransferPanel } from '../components/ProviderWalletTransferPanel';
 import { EmptyState, ErrorState, Loading, PageHeader, StatCard, StatusBadge, TestnetDemoBadge } from '../components/ui';
 import { useAuth } from '../lib/auth';
-import { api, formatDate, formatDateTime, formatNGN, json } from '../lib/api';
+import { api, formatDate, formatDateTime, formatNGN, formatNGNAmount, json } from '../lib/api';
 import type { Payment, PaymentStatus, Provider, SorobanInvocationView } from '../lib/types';
 
 interface ReconcileResult {
@@ -82,8 +82,8 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
       }));
     };
     const onVisible = () => { if (document.visibilityState === 'visible') void reconcilePendingPayments(); };
-    const interval = window.setInterval(() => { void reconcilePendingPayments(); }, 15_000);
-    const initialCheck = window.setTimeout(() => { void reconcilePendingPayments(); }, 5_000);
+    const interval = window.setInterval(() => { void reconcilePendingPayments(); }, 5_000);
+    const initialCheck = window.setTimeout(() => { void reconcilePendingPayments(); }, 1_000);
     window.addEventListener('focus', onVisible);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -172,13 +172,18 @@ export default function PaymentsPage({ role }: { role: 'consumer' | 'provider' }
         return <tr key={payment.id} className="align-top">
           <td className="px-5 py-4"><p className="font-mono text-xs font-bold text-forest-800">{payment.id}</p>{payment.stellarTxHash && <a className="mt-1 block max-w-44 break-all font-mono text-[10px] leading-4 text-forest-600 hover:underline" href={stellarExplorer(payment.stellarTxHash)} target="_blank" rel="noreferrer" title={payment.stellarTxHash}>Horizon {payment.stellarTxHash} ↗</a>}</td>
           <td className="px-5 py-4"><p className="text-xs font-semibold text-slate-700">{isDirectPayment(payment) ? payment.providerName || 'Direct provider' : payment.planName}</p>{payment.providerTestnetDemo && <div className="mt-1"><TestnetDemoBadge /></div>}<p className="mt-1 font-mono text-[10px] text-slate-400">{isDirectPayment(payment) ? `Direct payment · ${payment.providerId}` : `${payment.planName ?? 'Plan'} · ${payment.requestId}`}</p>{isDirectPayment(payment) && <div className="mt-2 max-w-52 text-[10px] leading-4 text-slate-500"><p>{payment.providerCategory || 'Provider category not recorded'}</p><p>{payment.providerVerification || 'Verification not recorded'}</p><p>{providerLocations(payment)}</p>{payment.stellarDestination && <p className="mt-1 break-all font-mono">To {payment.stellarDestination}</p>}</div>}</td>
-          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : `${payment.amountAsset} XLM`}</p>
+          <td className="px-5 py-4"><p className="font-bold text-slate-800">{payment.demo ? formatNGN(payment.amountNGN) : `${payment.stellarActualXlm ?? payment.amountAsset} XLM`}</p>
             {payment.demo ? <p className="mt-1 text-xs text-slate-400">{formatNGN(payment.amountNGN)} · demo only</p>
               : <div className="mt-1 space-y-1 text-[10px] leading-4 text-slate-500">
-                  <p>{isDirectPayment(payment) ? 'Direct plan payment' : 'Original NGN plan price'}: {formatNGN(payment.amountNGN)}</p>
-                  {payment.stellarNgNPerXlm && <p>Demonstration rate: ₦{payment.stellarNgNPerXlm} NGN per XLM</p>}
+                  {payment.amountNGN != null && <p>{isDirectPayment(payment) ? 'Selected plan NGN reference' : 'Original NGN plan reference'}: {formatNGN(payment.amountNGN)}</p>}
+                  {payment.amountNGN == null && payment.stellarNgnEstimate && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-emerald-950">
+                    <p className="font-bold">Indicative NGN estimate: {formatNGNAmount(payment.stellarNgnEstimate)}</p>
+                    <p className="mt-0.5">At ₦{payment.stellarNgnEstimateRate} per XLM ({payment.stellarNgnEstimateRateBasis}). Demo estimate only—not live FX or naira settlement.</p>
+                  </div>}
+                  {payment.amountNGN == null && !payment.stellarNgnEstimate && <p>No NGN estimate is available for this transfer.</p>}
+                  {payment.amountNGN != null && payment.stellarNgNPerXlm && <p>Demonstration rate: ₦{payment.stellarNgNPerXlm} NGN per XLM</p>}
                   {payment.stellarQuotedXlm && <p>Quoted XLM: <span className="font-mono">{payment.stellarQuotedXlm}</span></p>}
-                  <p>Actual submitted XLM: <span className="font-mono">{payment.stellarActualXlm ?? '—'}</span></p>
+                  {payment.stellarActualXlm && <p>Actual submitted XLM: <span className="font-mono">{payment.stellarActualXlm}</span></p>}
                   <p>Network fee: <span className="font-mono">{payment.stellarNetworkFee ?? '—'} XLM</span></p>
                   {payment.stellarQuoteId && <p className="break-all font-mono">Quote: {payment.stellarQuoteId}</p>}
                   {payment.stellarQuoteExpiresAt && <p>Quote expiry: {formatDateTime(payment.stellarQuoteExpiresAt)}</p>}

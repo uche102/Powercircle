@@ -32,6 +32,11 @@ export function formatNGN(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   return `₦${new Intl.NumberFormat('en-NG', { maximumFractionDigits: 0 }).format(value)}`;
 }
+export function formatNGNAmount(value: string | null | undefined): string {
+  if (!value || !/^\d+(?:\.\d+)?$/.test(value)) return '—';
+  const [whole, fractional = '00'] = value.split('.');
+  return `₦${new Intl.NumberFormat('en-NG').format(Number(whole))}.${fractional.padEnd(2, '0').slice(0, 2)}`;
+}
 export function formatDate(value: string): string {
   return new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value));
 }

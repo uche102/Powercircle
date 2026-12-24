@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { submitSignedStellarPayment, type StellarSubmissionResult } from './stellarPayment';
+import { reconcilePendingStellarPayment, submitSignedStellarPayment, type StellarSubmissionResult } from './stellarPayment';
+import type { Payment } from './types';
 import {
   connectVarialWallet,
   signVarialTransaction,
@@ -210,6 +211,19 @@ describe('submitSignedStellarPayment', () => {
     const body = JSON.parse(request.mock.calls[0][1]?.body as string);
     expect(body).toEqual({ signedXdr: 'signed-envelope' });
     expect(body).not.toHaveProperty('signedTxXdr');
+  });
+
+  it('checks Horizon a few times after an uncertain submission and stops on a canonical result', async () => {
+    const initial: StellarSubmissionResult = {
+      payment: { id: 'payment-1', status: 'Verification pending', stellarTxHash: 'a'.repeat(64) } as Payment,
+    };
+    const confirmed: StellarSubmissionResult = {
+      payment: { id: 'payment-1', status: 'Verified', stellarTxHash: 'a'.repeat(64), ledger: 456 } as Payment,
+    };
+    const request = vi.fn(async () => confirmed);
+    const result = await reconcilePendingStellarPayment(initial, request, { wait: async () => undefined });
+    expect(result.payment.status).toBe('Verified');
+    expect(request).toHaveBeenCalledWith('/payments/payment-1/stellar/reconcile', { method: 'POST' });
   });
 
   it('does not submit an empty signature', async () => {

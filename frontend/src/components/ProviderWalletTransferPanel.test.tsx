@@ -90,6 +90,11 @@ describe('configured provider-recipient Testnet transfers', () => {
       address: source, networkPassphrase: 'Test SDF Network ; September 2015',
     });
     expect(mocks.api).toHaveBeenCalledWith(`/payments/${payment.id}/stellar/submit`, expect.objectContaining({ method: 'POST' }));
-    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(button('Check Horizon status')).toBeDefined();
+    expect(container.textContent).toContain('Do not send another transfer while it is pending.');
+    await click(button('Check Horizon status'));
+    expect(mocks.api).toHaveBeenCalledWith(`/payments/${payment.id}/stellar/reconcile`, { method: 'POST' });
+    expect(mocks.api.mock.calls.filter(([path]) => path === `/payments/${payment.id}/stellar/submit`)).toHaveLength(1);
+    expect(onRefresh).toHaveBeenCalled();
   });
 });

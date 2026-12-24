@@ -97,6 +97,21 @@ describe('payment API submission boundary (mocked network)', () => {
     expect(await f.store.listPayments(f.consumer)).toHaveLength(before.length);
   });
 
+  it('includes a current demo-rate equivalent in unpriced XLM payment history', async () => {
+    const f = await fixture();
+    vi.stubEnv('NGN_PER_XLM', '1500.00');
+    const direct = await f.store.createDirectStellarPayment({
+      consumer: f.consumer, providerId: TESTNET_DEMO_PROVIDER_ID, source: f.source.publicKey(), amountAsset: '0.75',
+    });
+    expect(direct.stellarNgNPerXlm).toBeUndefined();
+    const response = await fetch(`${f.baseUrl}/payments`, { headers: { authorization: `Bearer ${f.token}` } });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.payments.find((payment: Payment) => payment.id === direct.id)).toMatchObject({
+      stellarNgnEstimate: '1125.00', stellarNgnEstimateRate: '1500.00', stellarNgnEstimateRateBasis: 'current demo rate',
+    });
+  });
+
   it('persists verified only after the backend result and rejects an altered replay', async () => {
     const f = await fixture();
     submitMock.mockResolvedValue({ status: 'Verified', txHash: f.txHash, ledger: 456, message: 'Mocked submission boundary.' });
@@ -139,6 +154,19 @@ describe('payment API submission boundary (mocked network)', () => {
     expect(reconciled.status).toBe(200);
     expect((await reconciled.json()).payment.status).toBe('Verified');
     expect(reconcileMock).toHaveBeenCalledWith(expect.objectContaining({ id: f.payment.id, stellarTxHash: f.txHash }));
+  });
+
+  it('records a canonical Horizon failure instead of leaving the payment pending', async () => {
+    const f = await fixture();
+    await f.store.updatePayment(f.payment.id, {
+      status: 'Submitted', stellarTxHash: f.txHash, expectedStatus: 'Pending', expectedTxHash: null,
+    });
+    reconcileMock.mockResolvedValue({ status: 'Failed', txHash: f.txHash, ledger: 457, message: 'Horizon confirms this Testnet transaction failed.' });
+    const response = await fetch(`${f.baseUrl}/payments/${f.payment.id}/stellar/reconcile`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}` },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).payment).toMatchObject({ status: 'Failed', stellarTxHash: f.txHash, ledger: 457 });
   });
 
   it('retries an existing quoted submission after expiry and provider rotation', async () => {
