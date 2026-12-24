@@ -41,22 +41,18 @@ export function paymentEligibilitySummary(provider: PaymentProviderEligibility, 
       reason: 'Testnet demonstration only: PowerCircle verification is not required. XLM goes to the provider-configured Testnet wallet when available, otherwise the shared demo recipient; review the exact address before signing. This is not NGN settlement or electricity delivery.',
     };
   }
-  if (provider.verification !== 'Verified (platform)') return { eligible: false, reason: 'Not verified by PowerCircle for payments.' };
   if (!provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     return { eligible: false, reason: 'No confirmed positive plan price.' };
   }
   const walletProblem = walletValidationProblem(provider);
   if (walletProblem) return { eligible: false, reason: walletProblem };
-  return { eligible: true, reason: 'Testnet payment preparation is enabled; this is not electricity delivery or NGN settlement.' };
+  return { eligible: true, reason: 'Testnet payment preparation is enabled; PowerCircle verification is a separate review status and is not required for this transfer. This is not electricity delivery or NGN settlement.' };
 }
 
 /** Enforces provider requirements appropriate to the selected recipient/routing mode. */
 export function assertProviderPaymentEligibility(provider: PaymentProviderEligibility, requireConfirmedPrice = false, sharedTestnetDestination = false): void {
   if (!provider.available) {
     throw new DomainError('This provider listing is not currently available for payment.', 409);
-  }
-  if (!sharedTestnetDestination && provider.verification !== 'Verified (platform)') {
-    throw new DomainError('This provider must be onboarded and verified before real-provider payments.', 409);
   }
   if (requireConfirmedPrice && !provider.plans.some((plan) => Number.isSafeInteger(plan.priceNGN) && plan.priceNGN > 0)) {
     throw new DomainError('Contact provider for pricing. A provider-listed positive plan price is required before payment.', 409);

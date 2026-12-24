@@ -265,7 +265,7 @@ export class DemoStore implements Store {
     if (input.consumer.role !== 'consumer') throw new DomainError('Only consumers can create requests.', 403);
     const provider = this.providers.get(input.providerId);
     if (!provider) throw new DomainError('Provider not found.', 404);
-    if (!provider.available || provider.verification !== 'Verified (platform)') throw new DomainError('This demonstration provider is not available for requests.', 409);
+    if (!provider.available) throw new DomainError('This demonstration provider is not available for requests.', 409);
     const plan = provider.plans.find((item) => item.id === input.planId);
     if (!plan) throw new DomainError('Plan not found.', 404);
     if (!provider.services.some((service) => service.available && service.plans.some((item) => item.id === plan.id))) throw new DomainError('This service is currently paused.', 409);
@@ -489,8 +489,8 @@ export class DemoStore implements Store {
     const plan = provider?.plans.find((item) => item.id === request.planId);
     if (!provider || !plan) throw new DomainError('Provider or plan not found.', 404);
     if (requireWallet) assertProviderPaymentEligibility(provider, false, true);
-    else if (!provider.available || provider.verification !== 'Verified (platform)') {
-      throw new DomainError('This provider is not onboarded and verified for payments.', 409);
+    else if (!provider.available) {
+      throw new DomainError('This provider is not currently available for payments.', 409);
     }
     assertConfirmedPlanPrice(plan);
     return { request, provider, plan };

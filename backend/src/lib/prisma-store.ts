@@ -26,7 +26,7 @@ const roleToDb = { consumer: 'CONSUMER', provider: 'PROVIDER', admin: 'ADMIN' } 
 const roleFromDb = { CONSUMER: 'consumer', PROVIDER: 'provider', ADMIN: 'admin' } as const;
 const categoryToDb = { Solar: 'SOLAR', 'Mini-grid': 'MINI_GRID', 'Independent Power Producer': 'INDEPENDENT_POWER_PRODUCER', 'Commercial & Industrial': 'COMMERCIAL_INDUSTRIAL', 'Battery-backed': 'BATTERY_BACKED' } as const;
 const categoryFromDb = { SOLAR: 'Solar', MINI_GRID: 'Mini-grid', INDEPENDENT_POWER_PRODUCER: 'Independent Power Producer', COMMERCIAL_INDUSTRIAL: 'Commercial & Industrial', BATTERY_BACKED: 'Battery-backed' } as const;
-const verificationToDb = { 'Pending verification': 'PENDING_VERIFICATION', 'Verified (platform)': 'VERIFIED_PLATFORM', Rejected: 'REJECTED', Suspended: 'SUSPENDED' } as const;
+const verificationToDb = { 'Not verified': 'PENDING_VERIFICATION', 'Pending verification': 'PENDING_VERIFICATION', 'Verified (platform)': 'VERIFIED_PLATFORM', Rejected: 'REJECTED', Suspended: 'SUSPENDED' } as const;
 const verificationFromDb = { PENDING_VERIFICATION: 'Pending verification', VERIFIED_PLATFORM: 'Verified (platform)', REJECTED: 'Rejected', SUSPENDED: 'Suspended' } as const;
 const projectStatusFromDb = { DOCUMENTED: 'documented', OPERATIONAL: 'operational', COMPLETED: 'completed', ONGOING: 'ongoing', UNDER_CONSTRUCTION: 'under construction', PLANNED: 'planned', REGULATORY_RECORDED: 'regulatory-recorded' } as const;
 const projectStatusToDb = { documented: 'DOCUMENTED', operational: 'OPERATIONAL', completed: 'COMPLETED', ongoing: 'ONGOING', 'under construction': 'UNDER_CONSTRUCTION', planned: 'PLANNED', 'regulatory-recorded': 'REGULATORY_RECORDED' } as const;
@@ -718,7 +718,7 @@ export class PrismaStore implements Store {
     const provider = await this.db.providerProfile.findUnique({ where: { id: input.providerId }, include: providerInclude });
     if (!provider) throw new DomainError('Provider not found.', 404);
     const listed = providerFromRecord(provider);
-    if (!listed.available || listed.verification !== 'Verified (platform)') throw new DomainError('This provider is not available for requests.', 409);
+    if (!listed.available) throw new DomainError('This provider is not available for requests.', 409);
     if (!listed.plans.some((plan) => plan.id === input.planId)) throw new DomainError('Plan not found.', 404);
     if (!listed.services.some((service) => service.available && service.plans.some((plan) => plan.id === input.planId))) throw new DomainError('This service is currently paused.', 409);
     const testnetDemo = isTestnetDemoProviderRecord(listed);

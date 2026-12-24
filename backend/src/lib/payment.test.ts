@@ -20,10 +20,12 @@ describe('payment prerequisites', () => {
     expect(() => assertConfirmedPlanPrice({ priceNGN: 1000 })).not.toThrow();
   });
 
-  it('keeps real-provider payment eligibility gated on availability and platform verification', () => {
+  it('keeps Testnet payment eligibility gated on availability, pricing, and a validated receiving wallet, not platform verification', () => {
     expect(() => assertProviderPaymentEligibility({ ...payableProvider, available: false }, true)).toThrow('not currently available');
-    expect(() => assertProviderPaymentEligibility({ ...payableProvider, verification: 'Pending verification' }, true)).toThrow('onboarded and verified');
-    expect(paymentEligibilitySummary({ ...payableProvider, verification: 'Pending verification' }).eligible).toBe(false);
+    const unverifiedProvider = { ...payableProvider, verification: 'Not verified' };
+    expect(() => assertProviderPaymentEligibility(unverifiedProvider, true)).not.toThrow();
+    expect(paymentEligibilitySummary(unverifiedProvider).eligible).toBe(true);
+    expect(paymentEligibilitySummary(unverifiedProvider).reason).toContain('verification is a separate review status');
   });
 
   it('allows available unverified providers in the shared Testnet demo only when a real listed plan exists', () => {
@@ -41,10 +43,10 @@ describe('payment prerequisites', () => {
     expect(() => assertConfirmedPlanPrice({ priceNGN: -1 })).toThrow('confirmed positive price');
   });
 
-  it('blocks a real-provider payout for an unverified company even if a destination is present', () => {
-    const realProvider = { ...payableProvider, id: 'provider-darway-coast-nigeria', verification: 'Pending verification' };
-    expect(() => assertProviderPaymentEligibility(realProvider, true)).toThrow('onboarded and verified');
-    expect(paymentEligibilitySummary(realProvider).eligible).toBe(false);
+  it('allows Testnet transfers to a validated provider-configured wallet regardless of platform review status', () => {
+    const realProvider = { ...payableProvider, id: 'provider-darway-coast-nigeria', verification: 'Not verified' };
+    expect(() => assertProviderPaymentEligibility(realProvider, true)).not.toThrow();
+    expect(paymentEligibilitySummary(realProvider).eligible).toBe(true);
   });
 
   it('requires authorized Testnet wallet metadata for the platform-owned demo', () => {

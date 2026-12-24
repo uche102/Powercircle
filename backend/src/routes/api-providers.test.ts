@@ -275,6 +275,52 @@ describe('provider dashboard legacy-schema API integration', () => {
   });
 });
 
+describe('document-gated provider verification display', () => {
+  it('never reports a real provider as platform-verified until private verification documents are submitted', async () => {
+    const store = new DemoStore();
+    const owner = await store.createUser({ name: 'Legacy Verified Owner', email: 'legacy-verified@example.test', passwordHash: 'unused', role: 'provider', provider: {
+      name: 'Legacy Verified Provider', description: 'Provider record used to test verification display gating.', category: 'Solar',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false, available: true,
+      regulatoryNote: 'Previously marked verified without a private uploaded document.',
+    } });
+    const reviewer = await store.createUser({ name: 'Internal Reviewer', email: 'gated-reviewer@example.test', passwordHash: 'unused', role: 'admin' });
+    const actualProvider = await store.getProvider(owner.providerId!);
+    const provider = { ...actualProvider!, demo: false, verification: 'Verified (platform)' as const };
+    const submittedRecord = {
+      id: 'verification-empty-evidence', providerId: provider.id, status: 'Verified (platform)' as const,
+      note: 'Legacy metadata only.', documents: [{ name: 'A document name, but no uploaded file.' }], demo: false, createdAt: createdAt.toISOString(),
+    };
+    const listRecords = vi.spyOn(store, 'listVerificationRecords').mockResolvedValue([submittedRecord]);
+    vi.spyOn(store, 'listProviders').mockResolvedValue([provider]);
+    vi.spyOn(store, 'getProvider').mockResolvedValue(provider);
+    const base = await startApi(store);
+
+    const listing = await fetch(`${base}/providers`).then((response) => response.json());
+    expect(listing.providers[0].verification).toBe('Not verified');
+    const details = await fetch(`${base}/providers/${provider.id}`).then((response) => response.json());
+    expect(details.provider.verification).toBe('Not verified');
+    const stats = await fetch(`${base}/marketplace/stats`).then((response) => response.json());
+    expect(stats.verified).toBe(0);
+
+    const attemptedVerification = await fetch(`${base}/admin/providers/${provider.id}/verification`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${signSession(reviewer)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'Verified (platform)', note: 'Review complete.', documents: [{ name: 'Fake metadata', type: 'CAC', reference: 'not-a-file' }] }),
+    });
+    expect(attemptedVerification.status).toBe(400);
+    expect((await attemptedVerification.json()).error).toContain('must upload and submit');
+
+    const document = {
+      id: 'd0c8a35d-d307-412a-a01e-9a36e6d97651', name: 'CAC certificate.pdf', category: 'CAC registration',
+      contentType: 'application/pdf', size: 100, storagePath: `${provider.id}/d0c8a35d-d307-412a-a01e-9a36e6d97651.pdf`, uploadedAt: createdAt.toISOString(),
+    };
+    listRecords.mockResolvedValue([{ ...submittedRecord, documents: [document] }]);
+    const evidenceBackedDetails = await fetch(`${base}/providers/${provider.id}`).then((response) => response.json());
+    expect(evidenceBackedDetails.provider.verification).toBe('Verified (platform)');
+    const evidenceBackedStats = await fetch(`${base}/marketplace/stats`).then((response) => response.json());
+    expect(evidenceBackedStats.verified).toBe(1);
+  });
+});
+
 describe('internal provider verification review API', () => {
   it('lists only pending real submissions, permits private reviewer download and records a decision only for admins', async () => {
     const store = new DemoStore();
@@ -620,7 +666,7 @@ describe('PostgreSQL demo provider propagation', () => {
     expect(body.providers[0].id).toBe('provider-darway-coast-nigeria');
     expect(body.providers[0].demo).toBe(false);
     expect(body.providers[0].available).toBe(false);
-    expect(body.providers[0].verification).toBe('Pending verification');
+    expect(body.providers[0].verification).toBe('Not verified');
   });
 
   it('exposes evidence filters without turning evidence into declared request coverage', async () => {

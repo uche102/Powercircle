@@ -1,6 +1,6 @@
 export type Role = 'consumer' | 'provider' | 'admin';
 export type ProviderCategory = 'Solar' | 'Mini-grid' | 'Independent Power Producer' | 'Commercial & Industrial' | 'Battery-backed';
-export type VerificationStatus = 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
+export type VerificationStatus = 'Not verified' | 'Pending verification' | 'Verified (platform)' | 'Rejected' | 'Suspended';
 export type RequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Active' | 'Completed' | 'Cancelled';
 export type PaymentStatus = 'Pending' | 'Submitted' | 'Verification pending' | 'Verified' | 'Failed' | 'Refunded' | 'Demo recorded';
 export type SorobanPaymentStatus = Exclude<PaymentStatus, 'Demo recorded'>;
