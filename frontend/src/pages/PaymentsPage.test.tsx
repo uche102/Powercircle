@@ -49,5 +49,7 @@ describe('payment history NGN estimate display', () => {
     expect(container.textContent).toContain('Payment reference ID');
     expect(container.textContent).toContain(payment.id);
     expect(container.textContent).toContain('No Soroban reference for direct payments');
+    expect(container.querySelector('[aria-label="Payment records"] article')?.textContent).toContain('Example Provider');
+    expect(container.querySelector('[aria-label="Payment records"]')?.className).toContain('xl:hidden');
   });
 });
