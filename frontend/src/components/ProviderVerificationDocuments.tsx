@@ -105,6 +105,8 @@ export function ProviderVerificationDocuments({ records, onSubmitted }: {
     }
   };
 
+  const submittedRecords = records.filter((record) => submittedDocuments(record).length > 0);
+
   const download = async (document: ProviderVerificationDocument) => {
     setError('');
     try {
@@ -150,14 +152,14 @@ export function ProviderVerificationDocuments({ records, onSubmitted }: {
     <div className="mt-7 border-t border-slate-100 pt-5">
       <h3 className="text-sm font-bold text-forest-900">Submitted documents & status</h3>
       <div className="mt-3 space-y-3">
-        {records.length ? records.map((record) => {
+        {submittedRecords.length ? submittedRecords.map((record) => {
           const documents = submittedDocuments(record);
           return <div key={record.id} className="rounded-xl border border-slate-200 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><StatusBadge status={record.status} /><VerificationRecordBadge demo={record.demo} /></div><span className="text-xs text-slate-400">Submitted {formatDate(record.createdAt)}</span></div>
             <p className="mt-2 text-xs leading-5 text-slate-600">{record.note}</p>
             {documents.length > 0 && <ul className="mt-3 space-y-2">{documents.map((document) => <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2"><div><p className="text-xs font-semibold text-slate-700">{document.name}</p><p className="text-[11px] text-slate-400">{document.category} · {displaySize(document.size)}</p></div><button type="button" className="text-xs font-bold text-forest-700 underline" onClick={() => void download(document)}>Download privately</button></li>)}</ul>}
           </div>;
-        }) : <p className="text-xs text-slate-500">No documents submitted for this listing yet.</p>}
+        }) : <div className="rounded-xl border border-slate-200 p-4"><StatusBadge status="Not verified" /><p className="mt-2 text-xs leading-5 text-slate-600">No verification documents have been uploaded and submitted for this listing yet. Submit at least one document to enter platform review.</p></div>}
       </div>
     </div>
   </section>;
