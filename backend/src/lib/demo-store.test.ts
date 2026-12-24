@@ -41,6 +41,17 @@ describe('PowerCircle marketplace rules', () => {
     expect((await store.listSubscriptions(consumerUser)).some((item) => item.requestId === request.id && item.status === 'Active')).toBe(true);
   });
 
+  it('lets a provider account manage requests for its owned listings and blocks other providers', async () => {
+    const store = new DemoStore();
+    const request = await store.createRequest({ consumer: await consumer(store), providerId: 'demo-provider-greengrid', planId: 'demo-plan-greengrid-monthly', state: 'Enugu', city: 'Enugu', address: 'Demo address' });
+    const owner = { ...(await provider(store)), providerId: undefined, providerIds: ['demo-provider-greengrid'] };
+    const other = { ...(await provider(store)), providerId: undefined, providerIds: ['demo-provider-solar'] };
+    expect((await store.listRequests(owner)).map((item) => item.id)).toContain(request.id);
+    expect((await store.listRequests(other)).map((item) => item.id)).not.toContain(request.id);
+    await store.transitionRequest(request.id, 'Accepted', owner);
+    await expect(store.transitionRequest(request.id, 'Rejected', other)).rejects.toThrow('You cannot manage this provider request.');
+  });
+
   it('supports request-scoped in-app messages only for the consumer and assigned provider', async () => {
     const store = new DemoStore();
     const consumerUser = await consumer(store); const providerUser = await provider(store);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, formatDateTime, formatNGN, json } from '../lib/api';
-import { submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
+import { reconcilePendingStellarPayment, submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
 import { TESTNET_PASSPHRASE, signVarialTransaction } from '../lib/varialWallet';
 import { useVarialWallet } from '../lib/varialWalletContext';
 import type { ConnectionRequest, Payment, PaymentQuote, PaymentStatus, Provider } from '../lib/types';
@@ -221,10 +221,14 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
         setExplorerUrl(explorerUrlFor(prepared.txHash));
       }
 
-      setPhase('submitting'); setAttemptStatus('Submitted'); setMessageKind('info');
-      setMessage('The signed envelope was created in VARIAL. It is being submitted to Stellar Testnet and checked with Horizon; signing alone is not payment success.');
+      setPhase('submitting'); setAttemptStatus(alreadySigned ? attemptStatus : 'Submitted'); setMessageKind('info');
+      setMessage(alreadySigned
+        ? 'Checking the backend-recorded transaction with Horizon. No new submission is being made.'
+        : 'The signed envelope was created in VARIAL. It is being submitted to Stellar Testnet and checked with Horizon; signing alone is not payment success.');
       const quoteId = prepared.quoteId ?? prepared.quote?.quoteId ?? prepared.payment.stellarQuoteId;
-      const result: StellarSubmissionResult = await submitSignedStellarPayment(prepared.paymentId, signedEnvelope, quoteId);
+      const result: StellarSubmissionResult = alreadySigned
+        ? await reconcilePendingStellarPayment(await api<StellarSubmissionResult>(`/payments/${prepared.paymentId}/stellar/reconcile`, { method: 'POST' }))
+        : await submitSignedStellarPayment(prepared.paymentId, signedEnvelope, quoteId);
       const hash = result.payment.stellarTxHash || result.txHash || prepared.txHash;
       if (hash) {
         setTransactionHash(hash);
@@ -261,7 +265,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
         setAttemptStatus((current) => current === 'Pending' ? 'Verification pending' : current);
         setTransactionHash((current) => current || prepared.txHash);
         setExplorerUrl((current) => current || explorerUrlFor(prepared.txHash));
-        setMessage('The signing or submission outcome may be uncertain. Use Check status / retry with this same signed envelope, or reconcile from transaction history. Do not create a duplicate payment.');
+        setMessage('The outcome is uncertain. Check Horizon status to refresh the backend-recorded transaction. Do not sign or send another transfer while it remains unresolved.');
       } else {
         setPhase('review'); setMessageKind('error');
         setMessage('VARIAL signing was not completed. No transaction was submitted.');
@@ -305,7 +309,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
       {!prepared && <button className="btn-primary !py-2" disabled={busy || walletConnecting || !wallet} onClick={preparePayment}>{busy ? 'Preparing…' : direct ? 'Get NGN quote & prepare Testnet payment' : 'Prepare Testnet payment'}</button>}
       {prepared && !terminal && !signedXdr && <button className="btn-ghost !py-2" disabled={busy} onClick={resetAttempt}>Start over</button>}
       {prepared && !terminal && <button className="btn-primary !py-2" disabled={busy || walletConnecting || (!signedXdr && !reviewConfirmed)} onClick={() => runSubmission(signedXdr || prepared.unsignedXdr, Boolean(signedXdr))}>
-        {busy ? phase === 'signing' ? 'Waiting for VARIAL…' : 'Submitting & checking…' : signedXdr ? 'Check status / retry submission' : 'Sign with VARIAL'}
+        {busy ? phase === 'signing' ? 'Waiting for VARIAL…' : 'Checking Horizon…' : signedXdr ? 'Check Horizon status' : 'Sign with VARIAL'}
       </button>}
       {prepared && terminal && <button className="btn-ghost !py-2" disabled={busy} onClick={resetAttempt}>Start a new payment</button>}
     </div>
@@ -350,7 +354,7 @@ export function PaymentPanel({ request, provider, onRefresh }: { request?: Conne
         <div className="sm:col-span-2"><dt className="font-bold text-slate-500">Prepared transaction hash</dt><dd className="break-all font-mono">{prepared.txHash}</dd></div>
       </dl>
       {!signedXdr && !terminal && <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-slate-700"><input type="checkbox" className="mt-1 accent-forest-700" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span>I reviewed the source, configured recipient, XLM asset, amount, memo, {direct ? 'provider and locations' : 'plan and request'} and Testnet network. I understand that VARIAL signing alone is not payment success.</span></label>}
-      {signedXdr && <p className="mt-3 text-[11px] leading-4 text-amber-700">A signed envelope exists in this browser session. Retrying submits or reconciles that same hash; it does not create a new payment.</p>}
+      {signedXdr && <p className="mt-3 text-[11px] leading-4 text-amber-700">A signed envelope exists in this browser session. “Check Horizon status” only reconciles the backend-recorded hash; it does not submit another transaction.</p>}
     </section>}
 
     {transactionHash && <section className="mt-4 rounded-lg border border-slate-200 bg-white p-3" aria-label="Stellar Testnet transaction details">

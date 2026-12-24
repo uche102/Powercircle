@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, json } from '../lib/api';
-import { submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
+import { reconcilePendingStellarPayment, submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
 import { TESTNET_PASSPHRASE, signVarialTransaction } from '../lib/varialWallet';
 import { useVarialWallet } from '../lib/varialWalletContext';
 import type { Payment, Provider } from '../lib/types';
@@ -103,7 +103,26 @@ export function ProviderWalletTransferPanel({ provider, onRefresh }: { provider:
     } finally { setBusy(false); }
   };
 
+  const checkHorizon = async () => {
+    if (!prepared) return;
+    setBusy(true); setError('');
+    try {
+      const initial = await api<StellarSubmissionResult>(`/payments/${prepared.paymentId}/stellar/reconcile`, { method: 'POST' });
+      const result = await reconcilePendingStellarPayment(initial);
+      setPrepared((current) => current ? { ...current, payment: result.payment } : current);
+      setHash(result.payment.stellarTxHash || result.txHash || hash);
+      setMessage(result.message || `Horizon status: ${result.payment.status}.`);
+      onRefresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Horizon status could not be checked.');
+      setMessage('The status is not confirmed yet. Do not send another transfer while this one is unresolved.');
+    } finally { setBusy(false); }
+  };
+
   const startAnother = () => { setPrepared(null); setReviewed(false); setHash(''); setMessage(''); setError(''); setAmount(''); };
+  const hasSubmittedHash = Boolean(prepared?.payment.stellarTxHash || hash);
+  const unresolvedOutcome = Boolean(prepared && hasSubmittedHash && ['Pending', 'Submitted', 'Verification pending'].includes(prepared.payment.status));
+  const terminalOutcome = Boolean(prepared && ['Verified', 'Failed', 'Refunded'].includes(prepared.payment.status));
 
   return <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="Testnet transfer to configured provider recipient">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -116,10 +135,12 @@ export function ProviderWalletTransferPanel({ provider, onRefresh }: { provider:
       <div className="min-w-40 flex-1"><label className="label" htmlFor={`transfer-amount-${provider.id}`}>Amount (XLM)</label><input id={`transfer-amount-${provider.id}`} className="input" type="number" inputMode="decimal" min="0.0000001" step="0.0000001" max="1000000000" value={amount} disabled={busy || Boolean(prepared)} onChange={(event) => setAmount(event.target.value)} placeholder="Enter an amount" />{estimate && <p className="mt-1 text-[11px] leading-4 text-slate-600" aria-live="polite">Indicative value: <strong>{formatNgnEstimate(estimate.amountNgnEstimate)}</strong> at ₦{estimate.ngnPerXlm} per XLM (demo rate).</p>}</div>
       <WalletConnectButton />
       {!prepared && <button type="button" className="btn-primary !py-2" disabled={busy || !wallet || !amount} onClick={() => { void prepare(); }}>{busy ? 'Preparing…' : 'Prepare Testnet transfer'}</button>}
-      {prepared && <button type="button" className="btn-ghost !py-2" disabled={busy} onClick={startAnother}>Start another</button>}
+      {prepared && !hasSubmittedHash && <button type="button" className="btn-ghost !py-2" disabled={busy} onClick={startAnother}>Start another</button>}
+      {prepared && unresolvedOutcome && <button type="button" className="btn-primary !py-2" disabled={busy} onClick={() => { void checkHorizon(); }}>{busy ? 'Checking Horizon…' : 'Check Horizon status'}</button>}
+      {prepared && terminalOutcome && <button type="button" className="btn-ghost !py-2" disabled={busy} onClick={startAnother}>Start another</button>}
     </div>
     {prepared && <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Review before signing</h4>
+      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">{hasSubmittedHash ? 'Horizon payment status' : 'Review before signing'}</h4>
       <dl className="mt-2 grid gap-2 text-[11px] leading-4 text-slate-600 sm:grid-cols-2">
         <div><dt className="font-bold">Provider listing</dt><dd>{provider.name} · {provider.verification}</dd></div>
         <div><dt className="font-bold">Network / asset</dt><dd>Stellar Testnet · {prepared.asset}</dd></div>
@@ -129,12 +150,14 @@ export function ProviderWalletTransferPanel({ provider, onRefresh }: { provider:
         <div className="sm:col-span-2"><dt className="font-bold">Actual Testnet recipient</dt><dd className="break-all font-mono">{prepared.destination}</dd></div>
         <div className="sm:col-span-2"><dt className="font-bold">Memo</dt><dd className="break-all font-mono">{prepared.memo}</dd></div>
       </dl>
-      <label className="mt-3 flex items-start gap-2 text-[11px] leading-4 text-slate-700"><input type="checkbox" className="mt-0.5 accent-forest-700" checked={reviewed} disabled={busy} onChange={(event) => setReviewed(event.target.checked)} /><span>I checked the full recipient, XLM amount and Testnet network. I understand that signing is not confirmed payment success and this does not create NGN settlement.</span></label>
-      <button type="button" className="btn-primary mt-3 !py-2" disabled={busy || !reviewed} onClick={() => { void signAndSubmit(); }}>{busy ? 'Signing / checking…' : 'Sign with VARIAL'}</button>
+      {!hasSubmittedHash && <>
+        <label className="mt-3 flex items-start gap-2 text-[11px] leading-4 text-slate-700"><input type="checkbox" className="mt-0.5 accent-forest-700" checked={reviewed} disabled={busy} onChange={(event) => setReviewed(event.target.checked)} /><span>I checked the full recipient, XLM amount and Testnet network. I understand that signing is not confirmed payment success and this does not create NGN settlement.</span></label>
+        <button type="button" className="btn-primary mt-3 !py-2" disabled={busy || !reviewed} onClick={() => { void signAndSubmit(); }}>{busy ? 'Signing / checking…' : 'Sign with VARIAL'}</button>
+      </>}
     </div>}
     {message && <p className="mt-3 rounded-lg bg-blue-50 p-2 text-xs leading-5 text-blue-900" role="status">{message}</p>}
     {hash && <p className="mt-2 break-all text-xs">Transaction: <a className="font-mono text-forest-700 underline" href={explorerUrl(hash)} target="_blank" rel="noreferrer">{hash} ↗</a></p>}
     {error && <p className="mt-3 rounded-lg bg-red-50 p-2 text-xs leading-5 text-red-700" role="alert">{error}</p>}
-    {prepared?.payment.status && <p className="mt-2 text-[11px] text-slate-500">Record status: {prepared.payment.status}. Check Payment records for canonical Horizon status.</p>}
+    {prepared?.payment.status && <p className="mt-2 text-[11px] text-slate-500">Record status: {prepared.payment.status}.{unresolvedOutcome ? ' Horizon is still resolving this Testnet transaction. Do not send another transfer while it is pending.' : ' Horizon confirms the chain transaction only; this is not proof of electricity delivery or naira settlement.'}</p>}
   </section>;
 }

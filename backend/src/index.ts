@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import { createApiRouter } from './routes/api.js';
 import { createStore } from './lib/store.js';
+import { startHorizonPaymentReconciler } from './lib/payment-reconciliation-worker.js';
 import { httpErrorHandler } from './lib/http-error-handler.js';
 
 function validateRuntimeConfig() {
@@ -36,7 +37,8 @@ async function main() {
   app.use(httpErrorHandler);
   const port = Number(process.env.PORT || 3001);
   const server = app.listen(port, '0.0.0.0', () => console.log(`PowerCircle API listening on 0.0.0.0:${port} (${store.mode} mode)`));
-  const shutdown = () => server.close(() => process.exit(0));
+  const stopPaymentReconciler = startHorizonPaymentReconciler(store);
+  const shutdown = () => { stopPaymentReconciler(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }

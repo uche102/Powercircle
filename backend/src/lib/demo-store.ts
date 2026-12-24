@@ -255,7 +255,10 @@ export class DemoStore implements Store {
   async listRequests(user: User): Promise<ConnectionRequest[]> {
     let result = [...this.requests.values()];
     if (user.role === 'consumer') result = result.filter((request) => request.consumerId === user.id);
-    if (user.role === 'provider') result = result.filter((request) => request.providerId === user.providerId);
+    if (user.role === 'provider') {
+      const providerIds = user.providerIds?.length ? user.providerIds : user.providerId ? [user.providerId] : [];
+      result = result.filter((request) => providerIds.includes(request.providerId));
+    }
     return clone(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((request) => this.withProviderPrerequisites(request)));
   }
   async createRequest(input: { consumer: User; providerId: string; planId: string; state: string; city: string; address: string; note?: string }): Promise<ConnectionRequest> {
@@ -283,7 +286,10 @@ export class DemoStore implements Store {
   async transitionRequest(requestId: string, status: RequestStatus, actor: User): Promise<ConnectionRequest> {
     const request = this.requests.get(requestId);
     if (!request) throw new DomainError('Request not found.', 404);
-    if (actor.role === 'provider' && request.providerId !== actor.providerId) throw new DomainError('You cannot manage this provider request.', 403);
+    if (actor.role === 'provider') {
+      const providerIds = actor.providerIds?.length ? actor.providerIds : actor.providerId ? [actor.providerId] : [];
+      if (!providerIds.includes(request.providerId)) throw new DomainError('You cannot manage this provider request.', 403);
+    }
     if (actor.role === 'consumer' && request.consumerId !== actor.id) throw new DomainError('You cannot manage this request.', 403);
     if (actor.role !== 'admin' && actor.role !== 'provider' && actor.role !== 'consumer') throw new DomainError('Not authorized.', 403);
     const allowed: Record<RequestStatus, RequestStatus[]> = { Pending: ['Accepted', 'Rejected', 'Cancelled'], Accepted: ['Active', 'Rejected', 'Cancelled', 'Completed'], Rejected: [], Active: ['Completed', 'Cancelled'], Completed: [], Cancelled: [] };

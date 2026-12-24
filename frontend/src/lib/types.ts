@@ -90,7 +90,8 @@ export interface Payment {
   status: PaymentStatus; network: string; demo: boolean; stellarTxHash?: string; stellarPreparedHash?: string; stellarAccount?: string;
   stellarSource?: string; stellarDestination?: string; stellarMemo?: string; ledger?: number; createdAt: string; updatedAt?: string;
   stellarQuoteId?: string; stellarQuoteCreatedAt?: string; stellarQuoteExpiresAt?: string;
-  stellarNgNPerXlm?: string; stellarQuotedXlm?: string; stellarActualXlm?: string;
+  stellarNgNPerXlm?: string; stellarNgnEstimate?: string; stellarNgnEstimateRate?: string;
+  stellarNgnEstimateRateBasis?: 'saved demo rate' | 'current demo rate'; stellarQuotedXlm?: string; stellarActualXlm?: string;
   stellarNetworkFee?: string; stellarNetworkFeeStroops?: string;
   soroban?: SorobanRecord;
 }
