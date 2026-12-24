@@ -1,8 +1,9 @@
-import { Router, type NextFunction, type Request, type Response } from 'express';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import express, { Router, type NextFunction, type Request, type Response } from 'express';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
+import { assertPrivateVerificationDocumentExists, downloadPrivateVerificationDocument, uploadPrivateVerificationDocument } from '../lib/provider-verification-storage.js';
 import { checkLiveNetworks } from '../lib/live-network-health.js';
 import { assertConfirmedPlanPrice, assertProviderPaymentEligibility, paymentEligibilitySummary } from '../lib/payment.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
@@ -25,10 +26,11 @@ import {
 import { assertSorobanTransition, canTransitionSorobanStatus, sorobanReferenceForPayment } from '../lib/soroban-record.js';
 import { combinePaymentVerification } from '../lib/reconciliation.js';
 import {
-  adminSetupSchema, complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
+  complaintSchema, complaintStatusSchema, subscriptionStatusSchema, locationSchema, loginSchema, planInputSchema,
   providerInputSchema, providerWalletSchema, registerSchema, requestSchema, reviewSchema, serviceInputSchema,
   sorobanRecordSchema, sorobanRetrySchema, stellarEstimateSchema, stellarPrepareSchema, stellarQuoteSchema, stellarSubmitSchema, statusSchema, verificationSchema,
-  providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, requestMessageSchema, parse,
+  providerOwnerSetupSchema, consumerWalletChallengeSchema, consumerWalletProofSchema, requestMessageSchema,
+  providerVerificationSubmissionSchema, providerVerificationUploadMetadataSchema, parse,
 } from '../lib/validation.js';
 
 const userOf = (req: Request) => (req as AuthRequest).user;
@@ -49,6 +51,11 @@ const providerPayload = (provider: Provider): Provider => {
   };
 };
 const providerOwnerPayload = (provider: Provider): Provider => ({ ...providerPayload(provider), contactPhone: provider.contactPhone });
+const verificationFileTypes = {
+  'application/pdf': { extension: 'pdf', matches: (bytes: Buffer) => bytes.subarray(0, 5).toString('ascii') === '%PDF-' },
+  'image/jpeg': { extension: 'jpg', matches: (bytes: Buffer) => bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff },
+  'image/png': { extension: 'png', matches: (bytes: Buffer) => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+} as const;
 
 function stellarPayload(payment: Payment, outcome: StellarPaymentOutcome) {
   return {
@@ -280,23 +287,6 @@ export function createApiRouter(store: Store): Router {
     res.json({ provider: providerPayload(provider), reviews, demo: store.mode === 'demo' || provider.demo });
   }));
 
-  router.post('/auth/admin/setup', asyncHandler(async (req, res) => {
-    if (store.mode !== 'postgres') throw new DomainError('Initial administrator setup is available only in PostgreSQL mode.', 503);
-    const input = parse(adminSetupSchema, req.body);
-    const expectedToken = process.env.ADMIN_SETUP_TOKEN ?? '';
-    const setupEmail = process.env.ADMIN_SETUP_EMAIL?.trim().toLowerCase() ?? '';
-    if (Buffer.byteLength(expectedToken) < 32 || !z.string().email().safeParse(setupEmail).success) {
-      throw new DomainError('Initial administrator setup is not configured with a valid token and email.', 503);
-    }
-    if (Buffer.byteLength(expectedToken) !== Buffer.byteLength(input.setupToken)
-      || !timingSafeEqual(Buffer.from(expectedToken), Buffer.from(input.setupToken))) {
-      throw new DomainError('Administrator setup token is invalid.', 403);
-    }
-    const passwordHash = await hashPassword(input.password);
-    const user = await store.createFirstAdmin({ name: input.name, email: setupEmail, passwordHash });
-    res.status(201).json({ user });
-  }));
-
   router.post('/auth/provider-owner/setup', asyncHandler(async (req, res) => {
     if (store.mode !== 'postgres') throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
     const input = parse(providerOwnerSetupSchema, req.body);
@@ -345,7 +335,7 @@ export function createApiRouter(store: Store): Router {
   router.post('/auth/demo/:role', asyncHandler(async (req, res) => {
     if (store.mode !== 'demo') throw new DomainError('Demo sign-in is only available in demo mode.', 404);
     const role = req.params.role;
-    if (!['consumer', 'provider', 'admin'].includes(role)) throw new DomainError('Unknown demo role.', 400);
+    if (!['consumer', 'provider'].includes(role)) throw new DomainError('Unknown demo role.', 400);
     const email = role === 'provider' ? 'greengrid@demo.powercircle' : `${role}@demo.powercircle`;
     const user = await store.findUserByEmail(email);
     if (!user) throw new DomainError('Demo account is not available.', 404);
@@ -847,6 +837,71 @@ export function createApiRouter(store: Store): Router {
     if (!provider) throw new DomainError('Provider profile not found.', 404);
     res.json({ records: await store.listVerificationRecords(provider.id) });
   }));
+  authRouter.post('/provider/me/verification/documents', requireRole('provider'), express.raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '10mb' }), asyncHandler(async (req, res) => {
+    const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    const encodedName = req.get('x-document-name');
+    let decodedName = '';
+    try { decodedName = decodeURIComponent(encodedName ?? ''); } catch { throw new DomainError('The document filename is invalid.', 400); }
+    const metadata = parse(providerVerificationUploadMetadataSchema, {
+      name: decodedName.replaceAll('/', ' ').replaceAll('\\', ' ').replace(/[\x00-\x1f\x7f]/g, ' ').trim(), category: req.get('x-document-category'),
+    });
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new DomainError('Choose a PDF, JPG or PNG file to upload.', 400);
+    if (req.body.length > 10 * 1024 * 1024) throw new DomainError('Each verification file must be 10 MB or smaller.', 413);
+    const detectedType = (Object.keys(verificationFileTypes) as Array<keyof typeof verificationFileTypes>)
+      .find((type) => verificationFileTypes[type].matches(req.body as Buffer));
+    if (!detectedType) throw new DomainError('The file contents are not a supported PDF, JPG or PNG document.', 400);
+    const id = randomUUID();
+    const uploadedAt = new Date().toISOString();
+    const document = {
+      id, ...metadata, contentType: detectedType, size: req.body.length,
+      storagePath: `${provider.id}/${id}.${verificationFileTypes[detectedType].extension}`, uploadedAt,
+    };
+    await uploadPrivateVerificationDocument(document.storagePath, req.body as Buffer, detectedType);
+    res.status(201).json({ document });
+  }));
+  authRouter.post('/provider/me/verification', requireRole('provider'), asyncHandler(async (req, res) => {
+    const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    const input = parse(providerVerificationSubmissionSchema, req.body);
+    const ids = new Set<string>();
+    for (const document of input.documents) {
+      if (ids.has(document.id)) throw new DomainError('A document was included more than once.', 400);
+      ids.add(document.id);
+      const extension = verificationFileTypes[document.contentType].extension;
+      if (document.storagePath !== `${provider.id}/${document.id}.${extension}`) {
+        throw new DomainError('A document does not belong to this provider account.', 403);
+      }
+      await assertPrivateVerificationDocumentExists(document.storagePath);
+    }
+    const record = await store.submitProviderVerification({
+      providerId: provider.id,
+      documents: input.documents.map((document) => ({ ...document, uploadedAt: new Date().toISOString() })),
+    });
+    res.status(201).json({ record });
+  }));
+  authRouter.get('/provider/me/verification/documents/:documentId', requireRole('provider'), asyncHandler(async (req, res) => {
+    const provider = await store.getProviderByUser(userOf(req).id, selectedProviderId(req));
+    if (!provider) throw new DomainError('Provider profile not found.', 404);
+    const records = await store.listVerificationRecords(provider.id);
+    const document = records.flatMap((record) => Array.isArray(record.documents) ? record.documents : [])
+      .find((entry): entry is { id: string; name: string; contentType: string; storagePath: string } => Boolean(
+        entry && typeof entry === 'object' && 'id' in entry && entry.id === req.params.documentId
+        && 'name' in entry && typeof entry.name === 'string'
+        && 'contentType' in entry && typeof entry.contentType === 'string'
+        && 'storagePath' in entry && typeof entry.storagePath === 'string'
+        && entry.storagePath.startsWith(`${provider.id}/`),
+      ));
+    if (!document) throw new DomainError('Verification document not found.', 404);
+    const file = await downloadPrivateVerificationDocument(document.storagePath);
+    if (file.contentType !== document.contentType) throw new DomainError('Stored verification document type does not match its submission.', 502);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Length', String(file.bytes.length));
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(file.bytes);
+  }));
   authRouter.post('/provider/services', requireRole('provider'), asyncHandler(async (req, res) => {
     const input = parse(serviceInputSchema, req.body);
     res.status(201).json({ service: await store.createService(userOf(req).id, input, selectedProviderId(req)) });
@@ -866,6 +921,25 @@ export function createApiRouter(store: Store): Router {
 
   authRouter.get('/admin/overview', requireRole('admin'), asyncHandler(async (req, res) => res.json(await adminOverview(store, userOf(req)))));
   authRouter.get('/admin/providers', requireRole('admin'), asyncHandler(async (_req, res) => res.json({ providers: await store.listProviders() })));
+  authRouter.get('/admin/verifications', requireRole('admin'), asyncHandler(async (_req, res) => {
+    const [providers, users, records] = await Promise.all([store.listProviders(), store.listUsers('provider'), store.listVerificationRecords()]);
+    const providerById = new Map(providers.map((provider) => [provider.id, provider]));
+    const submissions: Array<{ record: typeof records[number]; provider: { id: string; name: string; category: Provider['category']; verification: Provider['verification']; regulatoryNote: string }; owner?: { name: string; email: string } }> = [];
+    const reviewedProviderIds = new Set<string>();
+    for (const record of [...records].sort((left, right) => right.createdAt.localeCompare(left.createdAt))) {
+      if (record.status !== 'Pending verification' || record.demo || !Array.isArray(record.documents) || record.documents.length === 0 || reviewedProviderIds.has(record.providerId)) continue;
+      const provider = providerById.get(record.providerId);
+      if (!provider || provider.demo || provider.verification !== 'Pending verification') continue;
+      const owner = users.find((candidate) => candidate.id === provider.userId || candidate.providerIds?.includes(provider.id));
+      reviewedProviderIds.add(provider.id);
+      submissions.push({
+        record,
+        provider: { id: provider.id, name: provider.name, category: provider.category, verification: provider.verification, regulatoryNote: provider.regulatoryNote },
+        owner: owner ? { name: owner.name, email: owner.email } : undefined,
+      });
+    }
+    res.json({ submissions });
+  }));
   authRouter.get('/admin/users', requireRole('admin'), asyncHandler(async (req, res) => {
     const role = req.query.role;
     if (role !== undefined && (typeof role !== 'string' || !['consumer', 'provider', 'admin'].includes(role))) throw new DomainError('Invalid user role filter.', 400);
@@ -877,6 +951,28 @@ export function createApiRouter(store: Store): Router {
       providerId: req.params.id, actor: userOf(req), stellarPublicKey: input.stellarPublicKey, stellarNetwork: input.stellarNetwork,
     });
     res.json({ provider: providerPayload(provider) });
+  }));
+  authRouter.get('/admin/providers/:providerId/verification/documents/:documentId', requireRole('admin'), asyncHandler(async (req, res) => {
+    const provider = await store.getProvider(req.params.providerId);
+    if (!provider || provider.demo) throw new DomainError('Verification document not found.', 404);
+    const records = await store.listVerificationRecords(provider.id);
+    const document = records.flatMap((record) => Array.isArray(record.documents) ? record.documents : [])
+      .find((entry): entry is { id: string; name: string; contentType: string; storagePath: string } => Boolean(
+        entry && typeof entry === 'object' && 'id' in entry && entry.id === req.params.documentId
+        && 'name' in entry && typeof entry.name === 'string'
+        && 'contentType' in entry && typeof entry.contentType === 'string'
+        && 'storagePath' in entry && typeof entry.storagePath === 'string'
+        && entry.storagePath.startsWith(`${provider.id}/`),
+      ));
+    if (!document) throw new DomainError('Verification document not found.', 404);
+    const file = await downloadPrivateVerificationDocument(document.storagePath);
+    if (file.contentType !== document.contentType) throw new DomainError('Stored verification document type does not match its submission.', 502);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Length', String(file.bytes.length));
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(file.bytes);
   }));
   authRouter.patch('/admin/providers/:id/verification', requireRole('admin'), asyncHandler(async (req, res) => {
     const input = parse(verificationSchema, req.body);

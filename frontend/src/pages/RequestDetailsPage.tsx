@@ -77,7 +77,7 @@ export default function RequestDetailsPage() {
   };
 
   if (!user) return <Navigate to="/signin" replace />;
-  if (user.role === 'admin') return <Navigate to="/admin" replace />;
+  if (user.role === 'admin') return <Navigate to="/signin" replace />;
   const backTo = user.role === 'provider' ? '/provider/requests' : '/requests';
   if (loading) return <DashboardShell><Loading label="Loading request…" /></DashboardShell>;
   if (error || !request) return <DashboardShell><ErrorState message={error || 'Request not found.'} /><Link to={backTo} className="mt-4 inline-block text-sm font-bold text-forest-700">← Back to requests</Link></DashboardShell>;

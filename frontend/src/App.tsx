@@ -9,7 +9,6 @@ import AboutPage from './pages/AboutPage';
 import SignInPage from './pages/SignInPage';
 import RegisterPage from './pages/RegisterPage';
 import ProviderOwnerSetupPage from './pages/ProviderOwnerSetupPage';
-import AdminSetupPage from './pages/AdminSetupPage';
 import ConsumerDashboardPage from './pages/ConsumerDashboardPage';
 import RequestsPage from './pages/RequestsPage';
 import RequestDetailsPage from './pages/RequestDetailsPage';
@@ -20,11 +19,7 @@ import ProviderDashboardPage from './pages/ProviderDashboardPage';
 import ProviderProfilePage from './pages/ProviderProfilePage';
 import ProviderServicesPage from './pages/ProviderServicesPage';
 import ProviderRequestsPage from './pages/ProviderRequestsPage';
-import AdminDashboardPage from './pages/AdminDashboardPage';
-import AdminVerificationPage from './pages/AdminVerificationPage';
-import AdminProvidersPage from './pages/AdminProvidersPage';
-import AdminComplaintsPage from './pages/AdminComplaintsPage';
-import AdminMonitoringPage from './pages/AdminMonitoringPage';
+import InternalVerificationReviewPage from './pages/InternalVerificationReviewPage';
 import NotFoundPage from './pages/NotFoundPage';
 
 function ScrollToTop() {
@@ -41,9 +36,10 @@ export default function App() {
     <Route path="/providers/:id" element={<ProviderDetailsPage />} />
     <Route path="/about" element={<AboutPage />} />
     <Route path="/signin" element={<SignInPage />} />
+    <Route path="/internal/signin" element={<SignInPage />} />
+    <Route path="/internal/review" element={<InternalVerificationReviewPage />} />
     <Route path="/register" element={<RegisterPage />} />
     <Route path="/provider-owner/setup" element={<ProviderOwnerSetupPage />} />
-    <Route path="/admin/setup" element={<AdminSetupPage />} />
     <Route path="/dashboard" element={<ConsumerDashboardPage />} />
     <Route path="/requests" element={<RequestsPage />} />
     <Route path="/requests/:id" element={<RequestDetailsPage />} />
@@ -56,11 +52,6 @@ export default function App() {
     <Route path="/provider/requests" element={<ProviderRequestsPage />} />
     <Route path="/provider/subscriptions" element={<SubscriptionsPage role="provider" />} />
     <Route path="/provider/payments" element={<PaymentsPage role="provider" />} />
-    <Route path="/admin" element={<AdminDashboardPage />} />
-    <Route path="/admin/verification" element={<AdminVerificationPage />} />
-    <Route path="/admin/providers" element={<AdminProvidersPage />} />
-    <Route path="/admin/complaints" element={<AdminComplaintsPage />} />
-    <Route path="/admin/monitoring" element={<AdminMonitoringPage />} />
     <Route path="*" element={<NotFoundPage />} />
   </Routes></VarialWalletProvider></AuthProvider></BrowserRouter>;
 }

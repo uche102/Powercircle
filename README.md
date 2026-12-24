@@ -13,7 +13,7 @@ Nigerian consumers and alternative electricity providers need a clear way to dis
 ## Key features
 
 - Nigerian location-aware provider discovery, service/plan comparison, and coverage validation.
-- Consumer, provider, and administrator workflows with server-side authorization.
+- Open consumer and provider registration with role-scoped account workspaces.
 - Connection requests, provider lifecycle management, subscriptions, reviews, complaints, and audit records.
 - Clearly separated demo payments and optional Stellar Testnet XLM demonstrations with VARIAL review/signing and Horizon reconciliation.
 - Direct consumer Testnet payments from **Payments** or a provider profile, without requiring an accepted connection request.
@@ -47,11 +47,10 @@ npm run dev:web
 
 Open the Vite URL (port `5173`). The frontend calls relative `/api` URLs; Vite proxies them to the API on port `3001`. Both servers bind to `0.0.0.0` for preview environments.
 
-Use **Sign in → consumer demo / provider demo / admin demo**, or register a new account. The demo identities are:
+Use **Sign in → consumer demo / provider demo**, or register a new account. The demo identities are:
 
 - Consumer: `consumer@demo.powercircle` (Enugu)
 - Provider: `greengrid@demo.powercircle` (GreenGrid Demo)
-- Administrator: `admin@demo.powercircle`
 
 Demo sign-in is disabled when PostgreSQL mode is active. Normal registration uses scrypt password hashing and signed bearer sessions.
 
@@ -82,7 +81,6 @@ PowerCircle is a **two-service application**: a static Vite frontend and a Node/
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `AUTH_SECRET` | Production/PostgreSQL | Stable signing secret for bearer sessions; minimum 32 characters |
-| `ADMIN_SETUP_TOKEN`, `ADMIN_SETUP_EMAIL` | One-time initial administrator provisioning | High-entropy backend-only bootstrap token and server-configured first-admin email; remove the token immediately after the first admin is created. See [admin setup](docs/ADMIN_SETUP.md). |
 | `PROVIDER_OWNER_SETUP_TOKEN` | One-time owner provisioning | Out-of-band, high-entropy, single-use setup token; unset immediately after account claim |
 | `DATABASE_URL` | PostgreSQL mode | Runtime PostgreSQL connection string; unset selects the labelled non-persistent demo mode |
 | `DIRECT_URL` | Optional for Prisma CLI | Direct migration/introspection connection string; takes precedence over `DATABASE_URL` in `prisma.config.ts`, never used by the runtime adapter |
@@ -98,8 +96,6 @@ PowerCircle is a **two-service application**: a static Vite frontend and a Node/
 | `STELLAR_RPC_URL`, `SOROBAN_CONTRACT_ID` | Optional Soroban reads/reconciliation | Deployed Testnet contract and RPC endpoint |
 | `SOROBAN_RPC_TIMEOUT_MS` | Optional Soroban setting | RPC timeout in milliseconds; defaults to 15000 |
 | `SOROBAN_OPERATOR_PUBLIC_KEY`, `SOROBAN_OPERATOR_SECRET` | Optional Soroban writes | Authorized backend identity; keep the secret in a secret manager |
-
-The first production administrator is provisioned through a separate one-time PostgreSQL-only bootstrap, not public signup: configure `ADMIN_SETUP_TOKEN` and `ADMIN_SETUP_EMAIL` as backend secrets, call `POST /api/auth/admin/setup` over HTTPS, then immediately remove the token and sign in through the regular login page. The database permits only the initial administrator through this flow; subsequent admin access must be managed through an authorized database-operator procedure. Follow [the admin setup runbook](docs/ADMIN_SETUP.md) and never put credentials or tokens in source control or chat.
 
 The shared provider-owner account is provisioned only after the fresh-database migration. Generate a high-entropy `PROVIDER_OWNER_SETUP_TOKEN` out of band, set it as a backend secret, and deliver it to the authorized owner over a separate secure channel. The owner visits `/provider-owner/setup`, enters that token and chooses a password (12+ characters); the API hashes the password, creates the single `nwakoruche192@gmail.com` provider login, and attaches it to all six listings. The setup token is never persisted in the database and can only claim the account once; unset it immediately after setup. Do not put the token or password in source control or chat. The provider workspace has a listing selector; server-side ownership checks authorize only listings attached to that shared account.
 
@@ -197,7 +193,7 @@ The contract source includes tests for authorization, lifecycle and payment tran
 
 ## Verification and regulation
 
-New provider listings start as **Pending verification**. Administrators can record platform decisions and supporting document metadata. **Verified (platform)** means platform staff reviewed the submission; it does not mean regulator-approved. Mini-grid operators, licensed distributors, solar installers and other energy providers have distinct roles and must not be conflated.
+New provider listings start as **Pending verification**. Providers can submit supporting files from their provider profile; configure the private Supabase Storage bucket and backend-only credentials as described in [`docs/PROVIDER_VERIFICATION_STORAGE.md`](docs/PROVIDER_VERIFICATION_STORAGE.md). **Verified (platform)** means supporting information was reviewed by PowerCircle; it does not mean regulator-approved. Mini-grid operators, licensed distributors, solar installers and other energy providers have distinct roles and must not be conflated.
 
 Request lifecycle is **Pending, Accepted, Rejected, Active, Completed, Cancelled**. Acceptance does not claim physical connection or electricity delivery.
 
@@ -216,4 +212,4 @@ The root test command runs both suites. Backend tests cover location filtering, 
 - Complete the Render deployment and verify its production Prisma migration history, existing-data backfill, and deployed API. The baseline, quote, and additive evidence/Testnet migrations have passed fresh and 39-row legacy-data checks in disposable PostgreSQL. No production migration, Render deployment, or live chain transaction occurred in this change; existing-data backfill and the deployed API still require reviewed production validation.
 - Install Rust 1.91+ and Stellar CLI 30.1.0+, then run the Soroban native tests and `stellar contract build`; review and optionally deploy the contract to Testnet.
 - Execute an optional Testnet demonstration payment with funded consumer test identities and a confirmed plan, then independently verify and record the actual result. It uses the one backend-configured recipient shared across provider listings.
-- Add persistent document storage, production email/notification integrations, naira payment rails and a full security review before handling real value.
+- Configure and operationalize private provider-document storage and review retention; add production email/notification integrations, naira payment rails and a full security review before handling real value.

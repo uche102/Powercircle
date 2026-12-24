@@ -6,7 +6,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { DemoStore } from '../lib/demo-store';
 import { DomainError } from '../lib/errors';
 import { PrismaStore } from '../lib/prisma-store';
-import type { Store } from '../types';
+import type { Store, VerificationStatus } from '../types';
 import { signSession } from '../middleware/auth';
 import { createApiRouter } from './api';
 
@@ -93,9 +93,10 @@ async function startApi(store: Store): Promise<string> {
 }
 
 afterEach(async () => {
-  if (!server) return;
-  await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+  if (server) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
   server = undefined;
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('provider dashboard legacy-schema API integration', () => {
@@ -271,6 +272,138 @@ describe('provider dashboard legacy-schema API integration', () => {
     expect(providerProfile.update).toHaveBeenCalledOnce();
     expect(loggedError).toHaveBeenCalledTimes(2);
     loggedError.mockRestore();
+  });
+});
+
+describe('internal provider verification review API', () => {
+  it('lists only pending real submissions, permits private reviewer download and records a decision only for admins', async () => {
+    const store = new DemoStore();
+    const owner = await store.createUser({ name: 'Submitting Provider', email: 'submitted-provider@example.test', passwordHash: 'unused', role: 'provider', provider: {
+      name: 'Review Queue Provider', description: 'Provider profile for restricted review route tests.', category: 'Solar',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false, available: false,
+      regulatoryNote: 'We hold a NERC permit for our operations.',
+    } });
+    const reviewer = await store.createUser({ name: 'Internal Reviewer', email: 'reviewer@example.test', passwordHash: 'unused', role: 'admin' });
+    const consumer = await store.createUser({ name: 'Marketplace Consumer', email: 'review-consumer@example.test', passwordHash: 'unused', role: 'consumer', state: 'Lagos', city: 'Ikeja' });
+    const actualProvider = await store.getProvider(owner.providerId!);
+    const provider = { ...actualProvider!, demo: false, verification: 'Pending verification' as VerificationStatus };
+    const document = {
+      id: 'd0c8a35d-d307-412a-a01e-9a36e6d97651', name: 'NERC permit.pdf', category: 'NERC licence or permit',
+      contentType: 'application/pdf', size: 100, storagePath: `${provider.id}/d0c8a35d-d307-412a-a01e-9a36e6d97651.pdf`, uploadedAt: createdAt.toISOString(),
+    };
+    const record = {
+      id: 'verification-pending-review', providerId: provider.id, status: 'Pending verification' as const,
+      note: 'Provider documents submitted; awaiting platform review.', documents: [document], demo: false, createdAt: createdAt.toISOString(),
+    };
+    vi.spyOn(store, 'listProviders').mockResolvedValue([provider]);
+    vi.spyOn(store, 'listUsers').mockResolvedValue([owner]);
+    vi.spyOn(store, 'listVerificationRecords').mockResolvedValue([record]);
+    vi.spyOn(store, 'getProvider').mockResolvedValue(provider);
+    vi.spyOn(store, 'verifyProvider').mockImplementation(async (input) => { provider.verification = input.status; return { ...provider }; });
+    const base = await startApi(store);
+    vi.stubEnv('SUPABASE_URL', 'https://storage.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only-service-role-secret');
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith('https://storage.example.test/')) return originalFetch(input, init);
+      return new globalThis.Response(Buffer.from('%PDF-1.7\nprivate'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    });
+
+    const reviewerAuth = { authorization: `Bearer ${signSession(reviewer)}` };
+    const queue = await fetch(`${base}/admin/verifications`, { headers: reviewerAuth });
+    expect(queue.status).toBe(200);
+    expect((await queue.json()).submissions).toHaveLength(1);
+    const denied = await fetch(`${base}/admin/verifications`, { headers: { authorization: `Bearer ${signSession(consumer)}` } });
+    expect(denied.status).toBe(403);
+
+    const downloaded = await fetch(`${base}/admin/providers/${provider.id}/verification/documents/${document.id}`, { headers: reviewerAuth });
+    expect(downloaded.status).toBe(200);
+    expect(downloaded.headers.get('cache-control')).toContain('no-store');
+
+    const decision = await fetch(`${base}/admin/providers/${provider.id}/verification`, {
+      method: 'PATCH', headers: { ...reviewerAuth, 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'Verified (platform)', note: 'Permit checked against submitted records.', documents: [{ name: document.name, type: document.category, reference: document.storagePath }] }),
+    });
+    expect(decision.status).toBe(200);
+    expect(store.verifyProvider).toHaveBeenCalledWith(expect.objectContaining({ providerId: provider.id, status: 'Verified (platform)', reviewer: reviewer }));
+    const emptyQueue = await fetch(`${base}/admin/verifications`, { headers: reviewerAuth });
+    expect((await emptyQueue.json()).submissions).toHaveLength(0);
+  });
+});
+
+describe('provider private verification documents', () => {
+  it('uploads privately, submits provider-owned documents for review, and restricts downloads to their listing owner', async () => {
+    const store = new DemoStore();
+    const providerInput = {
+      name: 'Evidence Provider', description: 'Provider profile created for document submission tests.', category: 'Solar' as const,
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false, available: false,
+      regulatoryNote: 'Awaiting PowerCircle verification review.',
+    };
+    const owner = await store.createUser({ name: 'Evidence Owner', email: 'evidence-owner@example.test', passwordHash: 'unused', role: 'provider', provider: providerInput });
+    const otherOwner = await store.createUser({ name: 'Other Owner', email: 'other-owner@example.test', passwordHash: 'unused', role: 'provider', provider: { ...providerInput, name: 'Other Provider' } });
+    const base = await startApi(store);
+    vi.stubEnv('SUPABASE_URL', 'https://storage.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only-service-role-secret');
+    vi.stubEnv('SUPABASE_VERIFICATION_BUCKET', 'provider-verification-documents');
+
+    const pdf = Buffer.from('%PDF-1.7\nprovider evidence');
+    const originalFetch = globalThis.fetch;
+    const storageFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith('https://storage.example.test/')) return originalFetch(input, init);
+      if (init?.method === 'POST') return new globalThis.Response(null, { status: 200 });
+      if (init?.method === 'HEAD') return new globalThis.Response(null, { status: 200 });
+      if (!init?.method || init.method === 'GET') return new globalThis.Response(pdf, { status: 200, headers: { 'content-type': 'application/pdf' } });
+      return new globalThis.Response(null, { status: 405 });
+    });
+    vi.stubGlobal('fetch', storageFetch);
+
+    const auth = { authorization: `Bearer ${signSession(owner)}` };
+    const uploaded = await fetch(`${base}/provider/me/verification/documents`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/pdf', 'x-document-name': encodeURIComponent('CAC certificate.pdf'), 'x-document-category': 'CAC registration' },
+      body: pdf,
+    });
+    expect(uploaded.status).toBe(201);
+    const { document } = await uploaded.json() as { document: { id: string; storagePath: string; contentType: string; name: string } };
+    expect(document).toMatchObject({ name: 'CAC certificate.pdf', contentType: 'application/pdf' });
+    expect(document.storagePath).toMatch(new RegExp(`^${owner.providerId}/[0-9a-f-]+\\.pdf$`));
+
+    const submitted = await fetch(`${base}/provider/me/verification`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ documents: [{ ...document, category: 'CAC registration', size: pdf.length, uploadedAt: new Date().toISOString() }] }),
+    });
+    expect(submitted.status).toBe(201);
+    expect((await submitted.json()).record.status).toBe('Pending verification');
+    expect((await store.listVerificationRecords(owner.providerId)).some((record) => Array.isArray(record.documents) && record.documents.length === 1)).toBe(true);
+
+    const download = await fetch(`${base}/provider/me/verification/documents/${document.id}`, { headers: auth });
+    expect(download.status).toBe(200);
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(pdf);
+    const otherDownload = await fetch(`${base}/provider/me/verification/documents/${document.id}`, {
+      headers: { authorization: `Bearer ${signSession(otherOwner)}` },
+    });
+    expect(otherDownload.status).toBe(404);
+    expect(storageFetch.mock.calls.some(([url, init]) => String(url).includes('storage/v1/object/provider-verification-documents/') && init?.method === 'POST')).toBe(true);
+  });
+
+  it('rejects file content that does not match an allowed PDF or image signature', async () => {
+    const store = new DemoStore();
+    const owner = await store.createUser({ name: 'Evidence Owner', email: 'bad-file-owner@example.test', passwordHash: 'unused', role: 'provider', provider: {
+      name: 'Evidence Provider', description: 'Provider profile created for invalid upload tests.', category: 'Solar',
+      serviceAreas: [{ state: 'Lagos', cities: ['Ikeja'] }], residential: true, commercial: false, available: false,
+      regulatoryNote: 'Awaiting PowerCircle verification review.',
+    } });
+    const base = await startApi(store);
+    vi.stubEnv('SUPABASE_URL', 'https://storage.example.test');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-only-service-role-secret');
+    const response = await fetch(`${base}/provider/me/verification/documents`, {
+      method: 'POST', headers: { authorization: `Bearer ${signSession(owner)}`, 'content-type': 'application/pdf', 'x-document-name': 'fake.pdf', 'x-document-category': 'CAC registration' },
+      body: Buffer.from('not really a PDF'),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('file contents');
   });
 });
 

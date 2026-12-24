@@ -20,7 +20,7 @@ export default function SubscriptionsPage({ role }: { role: 'consumer' | 'provid
   }, []);
   useEffect(() => { if (user?.role === role) load(); }, [user, role, load]);
   if (!user) return <Navigate to="/signin" replace />;
-  if (user.role !== role) return <Navigate to={user.role === 'admin' ? '/admin' : user.role === 'provider' ? '/provider' : '/dashboard'} replace />;
+  if (user.role !== role) return <Navigate to={user.role === 'admin' ? '/signin' : user.role === 'provider' ? '/provider' : '/dashboard'} replace />;
   const update = async (subscription: Subscription, status: Subscription['status']) => {
     setBusy(subscription.id); setError('');
     try { await api(`/subscriptions/${subscription.id}/status`, patch({ status })); await load(); }

@@ -294,6 +294,15 @@ export interface AuditEntry {
   detail: string;
   createdAt: string;
 }
+export interface ProviderVerificationDocument {
+  id: string;
+  name: string;
+  category: 'CAC registration' | 'NERC licence or permit' | 'Company identity or authorization' | 'Proof of business address' | 'Other supporting document';
+  contentType: 'application/pdf' | 'image/jpeg' | 'image/png';
+  size: number;
+  storagePath: string;
+  uploadedAt: string;
+}
 export interface VerificationRecord {
   id: string;
   providerId: string;
@@ -339,7 +348,6 @@ export interface Store {
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
   findUserById(id: string): Promise<User | undefined>;
   createUser(input: { name: string; email: string; passwordHash: string; role: Role; state?: string; city?: string; provider?: ProviderInput }): Promise<User>;
-  createFirstAdmin(input: { name: string; email: string; passwordHash: string }): Promise<User>;
   createProviderOwner(input: { name: string; passwordHash: string }): Promise<User>;
   listProviderListings(userId: string): Promise<Provider[]>;
   beginConsumerWalletLink(input: { userId: string; publicKey: string; adapter?: string; challengeNonce: string; challengeXdr: string; expiresAt: Date }): Promise<void>;
@@ -395,6 +403,7 @@ export interface Store {
   createComplaint(input: { reporter: string; target: string; category: string; details: string }): Promise<Complaint>;
   updateComplaint(id: string, status: Complaint['status'], actor: User): Promise<Complaint>;
   listVerificationRecords(providerId?: string): Promise<VerificationRecord[]>;
+  submitProviderVerification(input: { providerId: string; documents: ProviderVerificationDocument[] }): Promise<VerificationRecord>;
   verifyProvider(input: { providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer: User }): Promise<Provider>;
   listAuditLogs(): Promise<AuditEntry[]>;
   addAudit(actor: User | undefined, action: string, detail: string): Promise<void>;

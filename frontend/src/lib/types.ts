@@ -98,7 +98,13 @@ export interface Payment {
 export interface Review { id: string; providerId: string; author: string; rating: number; comment: string; createdAt: string; demo: boolean; }
 export interface Complaint { id: string; reporter: string; target: string; category: string; details: string; status: 'Open' | 'Investigating' | 'Resolved'; createdAt: string; }
 export interface AuditEntry { id: string; actor: string; action: string; detail: string; createdAt: string; }
+export interface ProviderVerificationDocument { id: string; name: string; category: string; contentType: 'application/pdf' | 'image/jpeg' | 'image/png'; size: number; storagePath: string; uploadedAt: string; }
 export interface VerificationRecord { id: string; providerId: string; status: VerificationStatus; note: string; documents: unknown; reviewer?: string; demo: boolean; createdAt: string; }
+export interface VerificationSubmission {
+  record: VerificationRecord;
+  provider: Pick<Provider, 'id' | 'name' | 'category' | 'verification' | 'regulatoryNote'>;
+  owner?: Pick<User, 'name' | 'email'>;
+}
 export interface NigerianLocation { state: string; cities: string[]; }
 export interface DashboardData {
   user: User; provider?: Provider; requests: ConnectionRequest[]; subscriptions: Subscription[]; payments: Payment[];
