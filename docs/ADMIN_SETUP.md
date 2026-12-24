@@ -10,7 +10,7 @@ This bootstrap is available only when the API is connected to PostgreSQL. It cre
 2. Generate a high-entropy one-time setup token on a trusted machine, for example `openssl rand -hex 32`. In the backend deployment's secret/environment settings, set:
    - `ADMIN_SETUP_TOKEN` to that generated value.
    - `ADMIN_SETUP_EMAIL` to the exact email address for the person who will administer the site.
-3. On a trusted Ubuntu terminal, set the API base URL (including `/api`) and submit the setup request. Type/paste the token and choose a unique password of at least 12 characters when prompted; both prompts suppress terminal echo. Do not put either secret directly in the shell command or source control.
+3. Open `https://<your-frontend-host>/admin/setup` and fill in the first administrator's name, a new password of at least 12 characters, and the one-time `ADMIN_SETUP_TOKEN`. This public setup form does not require signing in; the administrator email is taken from `ADMIN_SETUP_EMAIL`. Do not use `/provider-owner/setup` for this—the provider-owner flow requires the separate `PROVIDER_OWNER_SETUP_TOKEN`. The API endpoint accepts POST requests, so opening `/api/auth/admin/setup` directly in a browser address bar is not the setup form and may return an authentication error. Alternatively, from a trusted Ubuntu terminal, use the prompt-based request below; both secret prompts suppress terminal echo. Do not put either secret directly in the shell command or source control.
 
 ```bash
 export POWERCIRCLE_API_URL='https://YOUR-API-HOST/api'
