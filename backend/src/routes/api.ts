@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { NIGERIAN_LOCATIONS } from '../lib/demo-data.js';
 import { DomainError } from '../lib/errors.js';
+import { checkLiveNetworks } from '../lib/live-network-health.js';
 import { assertConfirmedPlanPrice, assertProviderPaymentEligibility, paymentEligibilitySummary } from '../lib/payment.js';
 import { hashPassword, verifyPassword } from '../lib/passwords.js';
 import {
@@ -212,6 +213,18 @@ export function createApiRouter(store: Store): Router {
   }
 
   router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl }, soroban: sorobanConfigStatus() }));
+  router.get('/health/live', asyncHandler(async (_req, res) => {
+    const soroban = sorobanConfigStatus();
+    const checks = await checkLiveNetworks({
+      horizonUrl: stellarConfig.horizonUrl,
+      networkPassphrase: stellarConfig.passphrase,
+      sorobanRpcUrl: process.env.STELLAR_RPC_URL?.trim(),
+      sorobanConfigured: soroban.configured,
+      sorobanMissing: soroban.missing,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(checks.ok ? 200 : 503).json(checks);
+  }));
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
   router.get('/marketplace/stats', asyncHandler(async (_req, res) => {
     const providers = await store.listProviders();

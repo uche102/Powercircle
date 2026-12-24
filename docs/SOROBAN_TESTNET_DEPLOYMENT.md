@@ -85,7 +85,13 @@ STELLAR_RPC_URL=https://soroban-testnet.stellar.org
 SOROBAN_CONTRACT_ID=<the contract ID returned by deploy>
 ```
 
-Restart/redeploy the backend through its normal reviewed release process, then check its Soroban status/monitoring view. These values do not make the contract pay a provider. Do not put them in `VITE_` frontend variables.
+Restart/redeploy the backend through its normal reviewed release process. The regular `/api/health` endpoint reports configuration; `/api/health/live` makes bounded, read-only requests to the configured Horizon root and Soroban RPC `getHealth` method. It returns HTTP 200 only when both respond for the expected Testnet network, or HTTP 503 with sanitized per-service status. It does not submit a transaction or verify a specific contract record. For example:
+
+```bash
+curl -i https://<backend-host>/api/health/live
+```
+
+These values do not make the contract pay a provider. Do not put them in `VITE_` frontend variables.
 
 Backend-originated Soroban writes require a separately authorized operator key. Only configure `SOROBAN_OPERATOR_PUBLIC_KEY` and `SOROBAN_OPERATOR_SECRET` in a secret manager if that write path is intentionally enabled and reviewed. Never use a provider's payment wallet secret or a consumer secret as the operator key. A contract administrator is the only identity allowed to mark a payment reference Verified or Refunded. Do not perform production or Mainnet writes as part of this Testnet deployment guide.
 
