@@ -69,6 +69,8 @@ export const statusSchema = z.object({ status: z.enum(['Pending', 'Accepted', 'R
 export const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), comment: z.string().min(3).max(1000) });
 export const complaintSchema = z.object({ target: z.string().min(2).max(200), category: z.string().min(2).max(100), details: z.string().min(10).max(2000) });
 export const locationSchema = z.object({ state: z.string().min(2).max(80), city: z.string().min(2).max(80) });
+export const stellarEstimateSchema = z.object({ amountXlm: stellarAmount }).strict();
+
 export const stellarQuoteSchema = z.object({
   requestId: z.string().min(1).optional(),
   providerId: z.string().min(1).optional(),

@@ -76,12 +76,27 @@ async function fixture(): Promise<Fixture> {
 
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(async () => {
-  if (!server) return;
-  await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+  if (server) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
   server = undefined;
+  vi.unstubAllEnvs();
 });
 
 describe('payment API submission boundary (mocked network)', () => {
+  it('returns an indicative NGN estimate for a manually chosen XLM amount without creating a payment', async () => {
+    const f = await fixture();
+    vi.stubEnv('NGN_PER_XLM', '1500.00');
+    const before = await f.store.listPayments(f.consumer);
+    const response = await fetch(`${f.baseUrl}/payments/stellar/estimate`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ amountXlm: '0.75' }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      amountXlm: '0.75', amountNgnEstimate: '1125.00', ngnPerXlm: '1500.00', demonstrationOnly: true,
+    });
+    expect(await f.store.listPayments(f.consumer)).toHaveLength(before.length);
+  });
+
   it('persists verified only after the backend result and rejects an altered replay', async () => {
     const f = await fixture();
     submitMock.mockResolvedValue({ status: 'Verified', txHash: f.txHash, ledger: 456, message: 'Mocked submission boundary.' });

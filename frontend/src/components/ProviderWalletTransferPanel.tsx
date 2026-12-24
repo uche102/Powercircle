@@ -1,10 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, json } from '../lib/api';
 import { submitSignedStellarPayment, type StellarSubmissionResult } from '../lib/stellarPayment';
 import { TESTNET_PASSPHRASE, signVarialTransaction } from '../lib/varialWallet';
 import { useVarialWallet } from '../lib/varialWalletContext';
 import type { Payment, Provider } from '../lib/types';
 import { WalletConnectButton } from './WalletConnectButton';
+
+interface NgNEstimate {
+  amountXlm: string;
+  amountNgnEstimate: string;
+  ngnPerXlm: string;
+  demonstrationOnly: true;
+}
 
 interface PreparedTransfer {
   paymentId: string;
@@ -22,17 +29,36 @@ interface PreparedTransfer {
 }
 
 const explorerUrl = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+const formatNgnEstimate = (value: string) => {
+  const [whole = '0', fractional = '00'] = value.split('.');
+  return `₦${new Intl.NumberFormat('en-NG').format(Number(whole))}.${fractional.padEnd(2, '0').slice(0, 2)}`;
+};
 
 /** A listing-linked Testnet wallet transfer that does not invent NGN plan prices. */
 export function ProviderWalletTransferPanel({ provider, onRefresh }: { provider: Provider; onRefresh: () => void }) {
   const { wallet } = useVarialWallet();
   const [amount, setAmount] = useState('');
+  const [estimate, setEstimate] = useState<NgNEstimate | null>(null);
   const [prepared, setPrepared] = useState<PreparedTransfer | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [hash, setHash] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    if (!/^\d+(?:\.\d{1,7})?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+      setEstimate(null);
+      return () => { active = false; };
+    }
+    const timer = window.setTimeout(() => {
+      void api<NgNEstimate>('/payments/stellar/estimate', json({ amountXlm: amount }))
+        .then((result) => { if (active) setEstimate(result); })
+        .catch(() => { if (active) setEstimate(null); });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [amount]);
 
   const prepare = async () => {
     if (!wallet) { setError('Connect Wallet before preparing a Testnet transfer.'); return; }
@@ -84,10 +110,10 @@ export function ProviderWalletTransferPanel({ provider, onRefresh }: { provider:
       <div><h3 className="text-sm font-bold text-forest-900">Testnet wallet transfer</h3><p className="mt-1 text-[11px] leading-4 text-slate-500">For this listing: {provider.name} · {provider.verification}</p></div>
       <span className="badge bg-emerald-100 text-emerald-800">Testnet only · XLM</span>
     </div>
-    <p className="mt-2 text-xs leading-5 text-slate-600">Choose the XLM amount yourself. The backend routes this to the provider's configured Testnet wallet when available, or to the shared demo recipient if no provider wallet is configured. The exact recipient is shown below before signing. The provider-entered wallet address is not independently ownership-verified. This is not a plan price, NGN conversion, provider verification, or real-world settlement.</p>
+    <p className="mt-2 text-xs leading-5 text-slate-600">Choose the XLM amount yourself. The backend routes this to the provider's configured Testnet wallet when available, or to the shared demo recipient if no provider wallet is configured. The exact recipient is shown below before signing. The provider-entered wallet address is not independently ownership-verified. The NGN figure below is only an estimate from a configurable demo rate—not live FX, a plan price, or naira settlement.</p>
     {provider.verification !== 'Verified (platform)' && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-[11px] leading-4 text-amber-900">This listing is not verified by PowerCircle. The transfer is only associated with the selected listing; it does not verify the provider or prove service delivery.</p>}
     <div className="mt-3 flex flex-wrap items-end gap-3">
-      <div className="min-w-40 flex-1"><label className="label" htmlFor={`transfer-amount-${provider.id}`}>Amount (XLM)</label><input id={`transfer-amount-${provider.id}`} className="input" type="number" inputMode="decimal" min="0.0000001" step="0.0000001" max="1000000000" value={amount} disabled={busy || Boolean(prepared)} onChange={(event) => setAmount(event.target.value)} placeholder="Enter an amount" /></div>
+      <div className="min-w-40 flex-1"><label className="label" htmlFor={`transfer-amount-${provider.id}`}>Amount (XLM)</label><input id={`transfer-amount-${provider.id}`} className="input" type="number" inputMode="decimal" min="0.0000001" step="0.0000001" max="1000000000" value={amount} disabled={busy || Boolean(prepared)} onChange={(event) => setAmount(event.target.value)} placeholder="Enter an amount" />{estimate && <p className="mt-1 text-[11px] leading-4 text-slate-600" aria-live="polite">Indicative value: <strong>{formatNgnEstimate(estimate.amountNgnEstimate)}</strong> at ₦{estimate.ngnPerXlm} per XLM (demo rate).</p>}</div>
       <WalletConnectButton />
       {!prepared && <button type="button" className="btn-primary !py-2" disabled={busy || !wallet || !amount} onClick={() => { void prepare(); }}>{busy ? 'Preparing…' : 'Prepare Testnet transfer'}</button>}
       {prepared && <button type="button" className="btn-ghost !py-2" disabled={busy} onClick={startAnother}>Start another</button>}

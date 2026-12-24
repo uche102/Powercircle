@@ -60,18 +60,24 @@ async function render(element: ReactElement) { await act(async () => root.render
 describe('configured provider-recipient Testnet transfers', () => {
   it('prepares an unpriced, unavailable listing transfer and requires recipient review before VARIAL signing', async () => {
     const onRefresh = vi.fn();
-    mocks.api.mockResolvedValue(prepared);
+    mocks.api.mockImplementation((path) => path === '/payments/stellar/estimate'
+      ? Promise.resolve({ amountXlm: '0.75', amountNgnEstimate: '1125.00', ngnPerXlm: '1500.00', demonstrationOnly: true })
+      : Promise.resolve(prepared));
     await render(<VarialWalletProvider><ProviderWalletTransferPanel provider={provider} onRefresh={onRefresh} /></VarialWalletProvider>);
     expect(container.textContent).toContain('Pending verification');
-    expect(container.textContent).toContain('This is not a plan price');
+    expect(container.textContent).toContain('demo rate');
     expect(button('Prepare Testnet transfer').disabled).toBe(true);
 
     await click(button('Connect Wallet'));
     const amount = container.querySelector('input[type="number"]') as HTMLInputElement;
     await act(async () => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set; setter?.call(amount, '0.75'); amount.dispatchEvent(new Event('input', { bubbles: true })); amount.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/estimate', expect.objectContaining({ method: 'POST' }));
+    expect(container.textContent).toContain('Indicative value: ₦1,125.00 at ₦1500.00 per XLM (demo rate).');
     await click(button('Prepare Testnet transfer'));
     expect(mocks.api).toHaveBeenCalledWith('/payments/stellar/prepare', expect.objectContaining({ method: 'POST' }));
-    const body = JSON.parse(mocks.api.mock.calls[0][1].body as string);
+    const prepareCall = mocks.api.mock.calls.find(([path]) => path === '/payments/stellar/prepare');
+    const body = JSON.parse(prepareCall?.[1].body as string);
     expect(body).toEqual({ providerId: provider.id, source, amountAsset: '0.75' });
     expect(body).not.toHaveProperty('destination');
     expect(container.textContent).toContain(recipient);
