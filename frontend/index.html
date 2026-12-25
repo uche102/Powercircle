@@ -5,6 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PowerCircle — Nigeria's Electricity Marketplace</title>
     <meta name="description" content="PowerCircle connects Nigerian consumers with alternative electricity providers. Discover, compare, request and pay for electricity access." />
+    <script>
+      try {
+        const preference = localStorage.getItem('powercircle-theme');
+        if (preference === 'dark' || (!preference && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch { /* Keep the light theme if browser storage is restricted. */ }
+    </script>
   </head>
   <body>
     <div id="root"></div>

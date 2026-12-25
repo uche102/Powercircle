@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { api, apiDownload, formatDate, patch } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import type { ProviderVerificationDocument, VerificationSubmission, VerificationStatus } from '../lib/types';
+import { useThemeMode } from '../lib/useThemeMode';
 import { ErrorState, Loading, StatusBadge } from '../components/ui';
 
 function documentsForReview(value: unknown): ProviderVerificationDocument[] {
@@ -25,6 +26,7 @@ function fileSize(bytes: number) {
 export default function InternalVerificationReviewPage() {
   const { user, loading: authLoading, logout } = useAuth();
   const navigate = useNavigate();
+  const { darkMode, toggleDarkMode } = useThemeMode();
   const [submissions, setSubmissions] = useState<VerificationSubmission[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -97,9 +99,9 @@ export default function InternalVerificationReviewPage() {
 
   return <main className="min-h-screen bg-slate-50">
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
         <div><p className="text-xs font-bold uppercase tracking-widest text-electric-700">PowerCircle · Internal</p><h1 className="mt-1 text-lg font-extrabold text-forest-900">Provider verification review</h1></div>
-        <div className="flex items-center gap-3"><span className="hidden text-xs text-slate-500 sm:block">{user.email}</span><button className="btn-ghost !py-2" onClick={() => { logout(); navigate('/internal/signin', { replace: true }); }}>Sign out</button></div>
+        <div className="flex flex-wrap items-center gap-2"><span className="hidden text-xs text-slate-500 sm:block">{user.email}</span><button type="button" className="btn-ghost !min-h-10 !px-3 !py-2 !text-xs" onClick={toggleDarkMode} aria-pressed={darkMode} aria-label={`Switch to ${darkMode ? 'light' : 'dark'} mode`}>{darkMode ? 'Light mode' : 'Dark mode'}</button><button className="btn-ghost !min-h-10 !px-3 !py-2 !text-xs" onClick={() => { logout(); navigate('/internal/signin', { replace: true }); }}>Sign out</button></div>
       </div>
     </header>
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
