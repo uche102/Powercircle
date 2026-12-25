@@ -28,8 +28,46 @@ function ScrollToTop() {
   return null;
 }
 
+function CardMotionController() {
+  useEffect(() => {
+    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!finePointer || reducedMotion) return;
+    let activeCard: HTMLElement | null = null;
+    const reset = () => {
+      activeCard?.style.removeProperty('--card-tilt-x');
+      activeCard?.style.removeProperty('--card-tilt-y');
+      activeCard?.style.removeProperty('--glow-x');
+      activeCard?.style.removeProperty('--glow-y');
+      activeCard = null;
+    };
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || !(event.target instanceof Element)) return;
+      const card = event.target.closest<HTMLElement>('.card, [data-ui-card]');
+      if (!card) { reset(); return; }
+      if (activeCard && activeCard !== card) reset();
+      activeCard = card;
+      const bounds = card.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (event.clientX - bounds.left) / Math.max(bounds.width, 1)));
+      const y = Math.max(0, Math.min(1, (event.clientY - bounds.top) / Math.max(bounds.height, 1)));
+      card.style.setProperty('--card-tilt-x', `${(0.5 - y) * 5}deg`);
+      card.style.setProperty('--card-tilt-y', `${(x - 0.5) * 6}deg`);
+      card.style.setProperty('--glow-x', `${x * 100}%`);
+      card.style.setProperty('--glow-y', `${y * 100}%`);
+    };
+    document.addEventListener('pointermove', move, { passive: true });
+    window.addEventListener('blur', reset);
+    return () => {
+      document.removeEventListener('pointermove', move);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, []);
+  return null;
+}
+
 export default function App() {
-  return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><Routes>
+  return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><CardMotionController /><Routes>
     <Route path="/" element={<LandingPage />} />
     <Route path="/marketplace" element={<MarketplacePage />} />
     <Route path="/discover" element={<MarketplacePage />} />
