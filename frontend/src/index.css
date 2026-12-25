@@ -18,6 +18,8 @@ html:not(.dark) .bg-white,
 html:not(.dark) [class~="bg-white/95"] { background-color: #f7f9f6; }
 .energy-panel { border: 1px solid rgb(255 255 255 / 60%); background: rgb(251 252 249 / 92%); color: #17231b; box-shadow: 0 28px 70px rgb(0 0 0 / 25%); backdrop-filter: blur(20px); }
 .energy-plan-row { background: #f5f8f4; color: #17231b; }
+.energy-kicker { color: #267244; }
+html.dark .energy-kicker { color: #9aebb4; }
 html.dark .energy-panel { border-color: rgb(190 224 198 / 18%); background: rgb(18 31 22 / 91%); color: #e6efe8; }
 html.dark .energy-plan-row { background: #203126; color: #e6efe8; }
 .card { @apply min-w-0 rounded-2xl border shadow-sm; background: var(--surface); border-color: var(--line); }
