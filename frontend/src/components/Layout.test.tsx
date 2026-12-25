@@ -44,7 +44,7 @@ describe('PowerCircle theme preference', () => {
 
   it('shows decorative blue electricity sparks on every layout page, without adding videos', async () => {
     await act(async () => root.render(<MemoryRouter><Layout><p>Page content</p></Layout></MemoryRouter>));
-    expect(container.querySelectorAll('.energy-spark')).toHaveLength(6);
+    expect(container.querySelectorAll('.energy-spark')).toHaveLength(8);
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.textContent).not.toContain('Play short video');
   });

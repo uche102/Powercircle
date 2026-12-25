@@ -1,4 +1,4 @@
-const sparkPositions = ['one', 'two', 'three', 'four', 'five', 'six'];
+const sparkPositions = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
 
 export function ElectricitySparks() {
   return <div className="energy-sparks" aria-hidden="true">{sparkPositions.map((position) => <svg key={position} className={`energy-spark energy-spark--${position}`} viewBox="0 0 24 24">
