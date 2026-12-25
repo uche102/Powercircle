@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        forest: { 50:'#f0fdf4',100:'#dcfce7',600:'#166534',700:'#14532d',800:'#052e16',900:'#022c22' },
-        electric: { 400:'#4ade80',500:'#22c55e',600:'#16a34a' },
+        forest: { 50:'#edf7ef',100:'#d9efdf',600:'#39895a',700:'#2d7649',800:'#235337',900:'#17432e' },
+        electric: { 400:'#9aebb4',500:'#7adf9d',600:'#59c77c' },
         ink: '#0f172a',
       },
       fontFamily: { sans: ['Inter','system-ui','sans-serif'] },
