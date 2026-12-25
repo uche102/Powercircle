@@ -14,20 +14,25 @@
 html { scroll-behavior: smooth; }
 body { @apply antialiased; min-width: 320px; overflow-x: clip; background: var(--app-bg); color: var(--app-text); transition: background-color 220ms ease, color 220ms ease; }
 #root { min-height: 100vh; min-height: 100dvh; }
-.energy-sparks { position: fixed; inset: 0; z-index: 30; overflow: hidden; color: #2398f3; pointer-events: none; }
-.energy-spark { position: absolute; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; opacity: 0; filter: drop-shadow(0 0 5px rgb(35 152 243 / 75%)); animation: electric-spark-flash 7s ease-in-out infinite; }
+.energy-sparks { position: fixed; inset: 0; z-index: 30; overflow: hidden; color: #078cf4; pointer-events: none; }
+.energy-spark { position: absolute; width: 23px; height: 23px; fill: currentColor; stroke: #d8f2ff; stroke-width: .7; stroke-linecap: round; stroke-linejoin: round; opacity: .42; filter: drop-shadow(0 0 6px rgb(7 140 244 / 90%)); animation: electric-spark-flash 4.2s ease-in-out infinite; }
 .energy-spark--one { top: 16%; left: 8%; animation-delay: -1.2s; }
-.energy-spark--two { top: 29%; right: 11%; width: 13px; height: 13px; animation-delay: -4.6s; animation-duration: 8.3s; }
-.energy-spark--three { top: 48%; left: 16%; width: 12px; height: 12px; animation-delay: -2.9s; animation-duration: 6.4s; }
-.energy-spark--four { top: 63%; right: 17%; animation-delay: -5.4s; animation-duration: 7.8s; }
-.energy-spark--five { top: 79%; left: 9%; width: 14px; height: 14px; animation-delay: -3.7s; animation-duration: 8.8s; }
-.energy-spark--six { top: 91%; right: 8%; width: 12px; height: 12px; animation-delay: -0.5s; animation-duration: 6.8s; }
+.energy-spark--two { top: 29%; right: 11%; width: 20px; height: 20px; animation-delay: -2.6s; animation-duration: 3.8s; }
+.energy-spark--three { top: 42%; left: 16%; width: 19px; height: 19px; animation-delay: -3.4s; animation-duration: 4.6s; }
+.energy-spark--four { top: 52%; right: 17%; animation-delay: -1.8s; animation-duration: 3.6s; }
+.energy-spark--five { top: 64%; left: 9%; width: 21px; height: 21px; animation-delay: -3.1s; animation-duration: 4.1s; }
+.energy-spark--six { top: 74%; right: 8%; width: 19px; height: 19px; animation-delay: -.5s; animation-duration: 4.8s; }
+.energy-spark--seven { top: 84%; left: 25%; width: 18px; height: 18px; animation-delay: -2.2s; animation-duration: 3.9s; }
+.energy-spark--eight { top: 91%; right: 24%; width: 22px; height: 22px; animation-delay: -4s; animation-duration: 4.4s; }
 @keyframes electric-spark-flash {
-  0%, 72%, 100% { opacity: 0; transform: scale(.55) rotate(-14deg); }
-  76% { opacity: .78; transform: scale(1.08) rotate(3deg); }
-  79% { opacity: .12; transform: scale(.72) rotate(-7deg); }
-  83% { opacity: .62; transform: scale(.96) rotate(0deg); }
-  87% { opacity: 0; transform: scale(.6) rotate(10deg); }
+  0%, 100% { opacity: .42; transform: scale(.78) rotate(-10deg); filter: drop-shadow(0 0 5px rgb(7 140 244 / 75%)); }
+  16% { opacity: .95; transform: scale(1.18) rotate(8deg); filter: drop-shadow(0 0 12px rgb(7 140 244 / 100%)) drop-shadow(0 0 20px rgb(7 140 244 / 45%)); }
+  20% { opacity: .36; transform: scale(.78) rotate(-5deg); }
+  25% { opacity: 1; transform: scale(1.08) rotate(3deg); filter: drop-shadow(0 0 13px rgb(7 140 244 / 100%)); }
+  31% { opacity: .48; transform: scale(.86) rotate(0deg); }
+  61% { opacity: .44; transform: scale(.8) rotate(-8deg); }
+  68% { opacity: .92; transform: scale(1.1) rotate(6deg); filter: drop-shadow(0 0 11px rgb(7 140 244 / 95%)); }
+  73% { opacity: .4; transform: scale(.8) rotate(-4deg); }
 }
 html.dark .energy-sparks { color: #53baff; }
 html:not(.dark) .bg-white,
