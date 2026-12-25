@@ -22,7 +22,10 @@ html:not(.dark) [class~="bg-white/95"] { background-color: #f7f9f6; }
 html.dark .energy-kicker { color: #9aebb4; }
 html.dark .energy-panel { border-color: rgb(190 224 198 / 18%); background: rgb(18 31 22 / 91%); color: #e6efe8; }
 html.dark .energy-plan-row { background: #203126; color: #e6efe8; }
-.card { @apply min-w-0 rounded-2xl border shadow-sm; background: var(--surface); border-color: var(--line); }
+.card { @apply min-w-0 rounded-2xl border shadow-sm; position: relative; background: var(--surface); border-color: var(--line); }
+.card, [data-ui-card] { position: relative; transform-style: preserve-3d; transition: transform 260ms cubic-bezier(.2,.8,.2,1), border-color 260ms ease, box-shadow 260ms ease; }
+.card::after, [data-ui-card]::after { position: absolute; inset: 0; border-radius: inherit; padding: 1px; background: radial-gradient(180px circle at var(--glow-x, 50%) var(--glow-y, 50%), rgb(89 199 124 / 68%), transparent 74%); content: ""; opacity: 0; pointer-events: none; -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor; mask-composite: exclude; transition: opacity 220ms ease; }
+html.dark .card::after, html.dark [data-ui-card]::after { background: radial-gradient(180px circle at var(--glow-x, 50%) var(--glow-y, 50%), rgb(122 223 157 / 74%), transparent 74%); }
 .btn-primary { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-forest-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-forest-800 disabled:cursor-not-allowed disabled:opacity-50; }
 .btn-electric { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-electric-500 px-5 py-2.5 text-sm font-semibold text-forest-900 hover:bg-electric-400 disabled:cursor-not-allowed disabled:opacity-50; }
 .btn-ghost { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50; border-color: var(--line); }
@@ -31,6 +34,30 @@ html.dark .energy-plan-row { background: #203126; color: #e6efe8; }
 .badge { @apply inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-semibold; }
 
 :focus-visible { outline: 3px solid #59c77c; outline-offset: 3px; }
+
+@keyframes edge-text-glow {
+  0%, 100% { text-shadow: 0 0 0 rgb(89 199 124 / 0%); }
+  50% { text-shadow: 0 0 2px rgb(89 199 124 / 24%), 0 0 14px rgb(89 199 124 / 16%); }
+}
+@keyframes card-edge-pulse {
+  0%, 100% { box-shadow: 0 14px 36px rgb(27 78 49 / 12%), 0 0 0 1px rgb(89 199 124 / 16%); }
+  50% { box-shadow: 0 20px 46px rgb(27 78 49 / 18%), 0 0 22px rgb(89 199 124 / 24%), 0 0 0 1px rgb(89 199 124 / 42%); }
+}
+@keyframes card-edge-pulse-dark {
+  0%, 100% { box-shadow: 0 14px 36px rgb(0 0 0 / 25%), 0 0 0 1px rgb(122 223 157 / 20%); }
+  50% { box-shadow: 0 20px 46px rgb(0 0 0 / 32%), 0 0 24px rgb(122 223 157 / 20%), 0 0 0 1px rgb(122 223 157 / 46%); }
+}
+main h1, main h2 { animation: edge-text-glow 6s ease-in-out infinite; }
+@media (hover: hover) and (pointer: fine) {
+  .card:hover, [data-ui-card]:hover { z-index: 5; border-color: rgb(89 199 124 / 55%); transform: perspective(1100px) rotateX(var(--card-tilt-x, 0deg)) rotateY(var(--card-tilt-y, 0deg)) translateY(-4px); animation: card-edge-pulse 4.2s ease-in-out infinite; }
+  html.dark .card:hover, html.dark [data-ui-card]:hover { border-color: rgb(122 223 157 / 60%); animation-name: card-edge-pulse-dark; }
+  .btn-primary:not(:disabled):hover, .btn-electric:not(:disabled):hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgb(45 118 73 / 22%), 0 0 15px rgb(122 223 157 / 22%); }
+}
+@supports (-webkit-mask-composite: xor) or (mask-composite: exclude) {
+  @media (hover: hover) and (pointer: fine) {
+    .card:hover::after, [data-ui-card]:hover::after { opacity: .88; }
+  }
+}
 
 html.dark {
   color-scheme: dark;
@@ -109,6 +136,8 @@ html.dark [class~="hover:bg-slate-50"]:hover { background-color: #26352a !import
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  main h1, main h2 { animation: none !important; text-shadow: 0 0 5px rgb(89 199 124 / 10%); }
+  .card:hover, [data-ui-card]:hover { transform: none !important; animation: none !important; }
 }
 
 /* Lightweight CSS-built energy globe: parallax values are updated by the component. */
