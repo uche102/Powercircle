@@ -43,6 +43,22 @@ describe('EnergyPlannerPage', () => {
     expect(container.querySelectorAll('input[aria-label="Email"]')).toHaveLength(0);
   });
 
+  it('migrates untouched custom placeholders from the old 100 W default so they are not misleading', async () => {
+    localStorage.setItem('powercircle-energy-plan-v1', JSON.stringify({
+      tariff: 0,
+      appliances: [
+        { id: 'old-new', name: 'New appliance', watts: 100, hoursPerDay: 1, quantity: 1, backup: false },
+        { id: 'old-my', name: 'My appliance', watts: 100, hoursPerDay: 1, quantity: 1, backup: false, helper: 'If you do not know the wattage, choose a common appliance estimate above or check the label.' },
+      ],
+    }));
+    await act(async () => root.render(<VarialWalletProvider><MemoryRouter><EnergyPlannerPage /></MemoryRouter></VarialWalletProvider>));
+    const saved = JSON.parse(localStorage.getItem('powercircle-energy-plan-v1') || '{}');
+    expect(saved.appliances).toHaveLength(2);
+    expect(saved.appliances[0]).toMatchObject({ name: '', watts: 0 });
+    expect(saved.appliances[1]).toMatchObject({ name: '', watts: 0 });
+    expect(container.textContent).toContain('Enter watts to estimate');
+  });
+
   it('adds a common appliance with an editable typical wattage for users who do not know the rating', async () => {
     await act(async () => root.render(<VarialWalletProvider><MemoryRouter><EnergyPlannerPage /></MemoryRouter></VarialWalletProvider>));
     const picker = container.querySelector<HTMLSelectElement>('#common-appliance')!;
@@ -59,6 +75,25 @@ describe('EnergyPlannerPage', () => {
     expect(added).toMatchObject({ watts: 1500, hoursPerDay: 1, quantity: 1, backup: false });
     expect(container.textContent).toContain('Very rough estimate for one electric hotplate while heating.');
     expect((container.querySelector(`#appliance-watts-${added.id}`) as HTMLInputElement).value).toBe('1500');
+  });
+
+  it('starts a custom appliance blank, focuses its name, and explains how to find watts', async () => {
+    await act(async () => root.render(<VarialWalletProvider><MemoryRouter><EnergyPlannerPage /></MemoryRouter></VarialWalletProvider>));
+    const addButton = Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Add custom')!;
+    await act(async () => addButton.click());
+
+    const saved = JSON.parse(localStorage.getItem('powercircle-energy-plan-v1') || '{}');
+    const custom = saved.appliances[saved.appliances.length - 1];
+    const name = container.querySelector<HTMLInputElement>(`#appliance-name-${custom.id}`)!;
+    const watts = container.querySelector<HTMLInputElement>(`#appliance-watts-${custom.id}`)!;
+    expect(document.activeElement).toBe(name);
+    expect(name.value).toBe('');
+    expect(name.placeholder).toContain('Water pump');
+    expect(watts.value).toBe('');
+    expect(custom).toMatchObject({ name: '', watts: 0, hoursPerDay: 1, quantity: 1, backup: false });
+    expect(container.textContent).toContain('Check the appliance rating sticker or plate, or its manual.');
+    expect(container.textContent).toContain('A custom appliance starts with watts blank, so it is not counted until you enter a value.');
+    expect(container.textContent).toContain('Enter watts to estimate');
   });
 
   it('keeps the appliance plan on this device and calculates meter readings', async () => {

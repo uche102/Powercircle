@@ -13,6 +13,7 @@ Households need a practical way to understand where their electricity goes and m
 ## Key features
 
 - Common appliance presets with beginner-friendly starting wattage and usage estimates, plus editable wattage, hours and quantity.
+- Custom appliances start with a blank name and unknown wattage; the planner guides users to the rating label/manual and excludes the item from totals until watts are entered. Old untouched 100 W placeholders are migrated to unknown instead of treated as real values.
 - A contextual next-step prompt highlights the largest modeled appliance estimate for review; it is not a measurement or promise of savings.
 - Optional Stellar Testnet plan anchoring: the connected user signs one low-fee Manage Data operation containing a salted SHA-256 fingerprint, not raw appliance or meter data. No payments or token transfers are part of this feature.
 - Household meter comparison using two readings and the number of days between them.
