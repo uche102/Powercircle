@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './lib/auth';
 import { VarialWalletProvider } from './lib/varialWalletContext';
 import LandingPage from './pages/LandingPage';
@@ -8,8 +8,6 @@ import EnergyPlannerPage from './pages/EnergyPlannerPage';
 import ProviderDetailsPage from './pages/ProviderDetailsPage';
 import AboutPage from './pages/AboutPage';
 import SignInPage from './pages/SignInPage';
-import RegisterPage from './pages/RegisterPage';
-import ProviderOwnerSetupPage from './pages/ProviderOwnerSetupPage';
 import ConsumerDashboardPage from './pages/ConsumerDashboardPage';
 import RequestsPage from './pages/RequestsPage';
 import RequestDetailsPage from './pages/RequestDetailsPage';
@@ -75,11 +73,11 @@ export default function App() {
     <Route path="/discover" element={<MarketplacePage />} />
     <Route path="/providers/:id" element={<ProviderDetailsPage />} />
     <Route path="/about" element={<AboutPage />} />
-    <Route path="/signin" element={<SignInPage />} />
+    <Route path="/signin" element={<Navigate to="/energy-planner" replace />} />
+    <Route path="/register" element={<Navigate to="/energy-planner" replace />} />
+    <Route path="/provider-owner/setup" element={<Navigate to="/energy-planner" replace />} />
     <Route path="/internal/signin" element={<SignInPage />} />
     <Route path="/internal/review" element={<InternalVerificationReviewPage />} />
-    <Route path="/register" element={<RegisterPage />} />
-    <Route path="/provider-owner/setup" element={<ProviderOwnerSetupPage />} />
     <Route path="/dashboard" element={<ConsumerDashboardPage />} />
     <Route path="/requests" element={<RequestsPage />} />
     <Route path="/requests/:id" element={<RequestDetailsPage />} />
