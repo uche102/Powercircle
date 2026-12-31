@@ -4,6 +4,7 @@ import { AuthProvider } from './lib/auth';
 import { VarialWalletProvider } from './lib/varialWalletContext';
 import LandingPage from './pages/LandingPage';
 import MarketplacePage from './pages/MarketplacePage';
+import EnergyPlannerPage from './pages/EnergyPlannerPage';
 import ProviderDetailsPage from './pages/ProviderDetailsPage';
 import AboutPage from './pages/AboutPage';
 import SignInPage from './pages/SignInPage';
@@ -69,6 +70,7 @@ function CardMotionController() {
 export default function App() {
   return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><CardMotionController /><Routes>
     <Route path="/" element={<LandingPage />} />
+    <Route path="/energy-planner" element={<EnergyPlannerPage />} />
     <Route path="/marketplace" element={<MarketplacePage />} />
     <Route path="/discover" element={<MarketplacePage />} />
     <Route path="/providers/:id" element={<ProviderDetailsPage />} />
