@@ -59,13 +59,12 @@ describe('restricted reviewer sign-in', () => {
     expect(container.textContent).toContain('Internal review queue');
   });
 
-  it('does not expose internal signup and rejects admin accounts from public sign-in', async () => {
-    mocks.login.mockResolvedValue({ id: 'admin-1', email: 'reviewer@example.test', role: 'admin' });
-    await renderAt('/signin');
-    expect(container.textContent).toContain('Create an account');
+  it('rejects a consumer account from the internal reviewer sign-in', async () => {
+    mocks.login.mockResolvedValue({ id: 'consumer-1', email: 'consumer@example.test', role: 'consumer' });
+    await renderAt('/internal/signin');
     await fillAndSubmit();
     expect(mocks.logout).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('Authorized reviewers must use the internal review sign-in.');
+    expect(container.textContent).toContain('This account is not authorized for internal review.');
     expect(container.textContent).not.toContain('Internal review queue');
   });
 });

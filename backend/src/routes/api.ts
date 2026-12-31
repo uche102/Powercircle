@@ -143,9 +143,30 @@ async function adminOverview(store: Store, admin: User) {
   };
 }
 
-export function createApiRouter(store: Store): Router {
+export interface ApiRouterOptions {
+  paymentFlowsEnabled?: boolean;
+  publicMarketplaceEnabled?: boolean;
+  publicUserAccountsEnabled?: boolean;
+}
+
+export function createApiRouter(store: Store, options: ApiRouterOptions = {}): Router {
   const router = Router();
   const authRouter = Router();
+  const paymentFlowsEnabled = options.paymentFlowsEnabled ?? process.env.PAYMENT_FLOWS_ENABLED === 'true';
+  const publicMarketplaceEnabled = options.publicMarketplaceEnabled ?? process.env.PUBLIC_MARKETPLACE_ENABLED === 'true';
+  const publicUserAccountsEnabled = options.publicUserAccountsEnabled ?? process.env.PUBLIC_USER_ACCOUNTS_ENABLED === 'true';
+  const requirePaymentFlowsEnabled = (_req: Request, res: Response, next: NextFunction) => {
+    if (!paymentFlowsEnabled) return res.status(503).json({ error: 'Payment flows are temporarily paused.' });
+    next();
+  };
+  const requirePublicMarketplaceEnabled = (_req: Request, res: Response, next: NextFunction) => {
+    if (!publicMarketplaceEnabled) return res.status(503).json({ error: 'Public provider discovery is temporarily paused.' });
+    next();
+  };
+  const requirePublicUserAccountsEnabled = (_req: Request, res: Response, next: NextFunction) => {
+    if (!publicUserAccountsEnabled) return res.status(503).json({ error: 'Public consumer and provider accounts are currently unavailable.' });
+    next();
+  };
   authRouter.use(requireAuth(store));
   const assertDirectDestinationCurrent = async (payment: Payment) => {
     if (payment.paymentType !== 'direct') return;
@@ -286,7 +307,7 @@ export function createApiRouter(store: Store): Router {
     return { payment: await applySorobanOutcome(user, payment, attempt, outcome), outcome };
   }
 
-  router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl }, soroban: sorobanConfigStatus() }));
+  router.get('/health', (_req, res) => res.json({ ok: true, mode: store.mode, demo: store.mode === 'demo', paymentFlowsEnabled, publicMarketplaceEnabled, publicUserAccountsEnabled, stellar: { network: stellarConfig.network, enabled: stellarConfig.enabled, horizonUrl: stellarConfig.horizonUrl }, soroban: sorobanConfigStatus() }));
   router.get('/health/live', asyncHandler(async (_req, res) => {
     const soroban = sorobanConfigStatus();
     const checks = await checkLiveNetworks({
@@ -300,12 +321,12 @@ export function createApiRouter(store: Store): Router {
     res.status(checks.ok ? 200 : 503).json(checks);
   }));
   router.get('/locations', (_req, res) => res.json({ locations: NIGERIAN_LOCATIONS }));
-  router.get('/marketplace/stats', asyncHandler(async (_req, res) => {
+  router.get('/marketplace/stats', requirePublicMarketplaceEnabled, asyncHandler(async (_req, res) => {
     const providers = await store.listProviders();
     const displayProviders = await Promise.all(providers.map((provider) => providerWithDocumentGatedVerification(store, provider)));
     res.json({ providers: displayProviders.length, locations: new Set(displayProviders.flatMap((provider) => provider.serviceAreas.map((area) => area.state))).size, verified: displayProviders.filter((provider) => provider.verification === 'Verified (platform)').length, demo: store.mode === 'demo' || containsDemoProviders(displayProviders) });
   }));
-  router.get('/providers', asyncHandler(async (req, res) => {
+  router.get('/providers', requirePublicMarketplaceEnabled, asyncHandler(async (req, res) => {
     const providers = await store.listProviders({
       state: typeof req.query.state === 'string' ? req.query.state : undefined,
       evidenceState: typeof req.query.evidenceState === 'string' ? req.query.evidenceState : undefined,
@@ -322,14 +343,14 @@ export function createApiRouter(store: Store): Router {
     const payload = displayProviders.map(providerPayload);
     res.json({ providers: payload, demo: store.mode === 'demo' || containsDemoProviders(payload) });
   }));
-  router.get('/providers/:id', asyncHandler(async (req, res) => {
+  router.get('/providers/:id', requirePublicMarketplaceEnabled, asyncHandler(async (req, res) => {
     const provider = await store.getProvider(req.params.id);
     if (!provider) throw new DomainError('Provider not found.', 404);
     const [displayProvider, reviews] = await Promise.all([providerWithDocumentGatedVerification(store, provider), store.listReviews(provider.id)]);
     res.json({ provider: providerPayload(displayProvider), reviews, demo: store.mode === 'demo' || provider.demo });
   }));
 
-  router.post('/auth/provider-owner/setup', asyncHandler(async (req, res) => {
+  router.post('/auth/provider-owner/setup', requirePublicUserAccountsEnabled, asyncHandler(async (req, res) => {
     if (store.mode !== 'postgres') throw new DomainError('Shared provider-owner setup is available only in PostgreSQL mode.', 503);
     const input = parse(providerOwnerSetupSchema, req.body);
     const expected = process.env.PROVIDER_OWNER_SETUP_TOKEN ?? '';
@@ -345,6 +366,7 @@ export function createApiRouter(store: Store): Router {
   // The API endpoint accepts POSTs, but a person who opens it in a browser
   // should land on the actual public registration page, not a JSON/middleware error.
   router.get('/auth/register', (_req, res) => {
+    if (!publicUserAccountsEnabled) return res.redirect(302, 'https://powercircle.vercel.app/energy-planner');
     const configuredOrigin = process.env.CORS_ORIGIN?.split(',').map((value) => value.trim()).find(Boolean);
     let registrationUrl = 'https://powercircle.vercel.app/register';
     if (configuredOrigin) {
@@ -358,7 +380,7 @@ export function createApiRouter(store: Store): Router {
     }
     res.redirect(302, registrationUrl);
   });
-  router.post('/auth/register', asyncHandler(async (req, res) => {
+  router.post('/auth/register', requirePublicUserAccountsEnabled, asyncHandler(async (req, res) => {
     const input = parse(registerSchema, req.body);
     if (input.email.trim().toLowerCase() === 'nwakoruche192@gmail.com') {
       throw new DomainError('Use the protected shared provider-owner setup flow for this account.', 409);
@@ -371,10 +393,11 @@ export function createApiRouter(store: Store): Router {
     const input = parse(loginSchema, req.body);
     const user = await store.findUserByEmail(input.email);
     if (!user || !await verifyPassword(input.password, user.passwordHash)) throw new DomainError('Email or password is incorrect.', 401);
+    if (!publicUserAccountsEnabled && user.role !== 'admin') throw new DomainError('Consumer and provider sign-in is currently unavailable.', 403);
     const { passwordHash: _passwordHash, ...safeUser } = user;
     res.json({ user: safeUser, token: signSession(safeUser) });
   }));
-  router.post('/auth/demo/:role', asyncHandler(async (req, res) => {
+  router.post('/auth/demo/:role', requirePublicUserAccountsEnabled, asyncHandler(async (req, res) => {
     if (store.mode !== 'demo') throw new DomainError('Demo sign-in is only available in demo mode.', 404);
     const role = req.params.role;
     if (!['consumer', 'provider'].includes(role)) throw new DomainError('Unknown demo role.', 400);
@@ -468,11 +491,11 @@ export function createApiRouter(store: Store): Router {
     const currentVerificationPayments = await Promise.all(payments.map((payment) => paymentWithCurrentProviderVerification(store, payment)));
     res.json({ payments: withIndicativeNgnEstimates(currentVerificationPayments) });
   }));
-  authRouter.post('/payments/demo', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/demo', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(z.object({ requestId: z.string().min(1) }), req.body);
     res.status(201).json({ payment: await store.createDemoPayment({ consumer: userOf(req), requestId: input.requestId }) });
   }));
-  authRouter.post('/payments/stellar/estimate', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/stellar/estimate', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(stellarEstimateSchema, req.body);
     const ngnPerXlm = demonstrationNgNPerXlm();
     res.json({
@@ -482,7 +505,7 @@ export function createApiRouter(store: Store): Router {
       demonstrationOnly: true,
     });
   }));
-  authRouter.post('/payments/stellar/quote', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/stellar/quote', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(stellarQuoteSchema, req.body);
     const quote = await store.createStellarQuote({
       consumer: userOf(req), requestId: input.requestId, providerId: input.providerId, planId: input.planId, source: input.source,
@@ -490,7 +513,7 @@ export function createApiRouter(store: Store): Router {
     const body = quotePayload(quote);
     res.status(201).json({ ...body, quote: body });
   }));
-  authRouter.post('/payments/stellar/prepare', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/stellar/prepare', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(stellarPrepareSchema, req.body);
     const user = userOf(req);
     const direct = Boolean(input.providerId);
@@ -613,7 +636,7 @@ export function createApiRouter(store: Store): Router {
       } : {}),
     });
   }));
-  authRouter.post('/payments/:id/stellar/submit', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/:id/stellar/submit', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(stellarSubmitSchema, req.body);
     const initial = (await store.listPayments(userOf(req))).find((item) => item.id === req.params.id);
     if (!initial) throw new DomainError('Payment not found.', 404);
@@ -690,7 +713,7 @@ export function createApiRouter(store: Store): Router {
     });
   }));
 
-  authRouter.post('/payments/:id/stellar/reconcile', requireRole('consumer'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/:id/stellar/reconcile', requireRole('consumer'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const initial = (await store.listPayments(userOf(req))).find((item) => item.id === req.params.id);
     if (!initial) throw new DomainError('Payment not found.', 404);
     if (initial.demo) throw new DomainError('Demo payment records cannot be reconciled with Stellar.', 400);
@@ -730,7 +753,7 @@ export function createApiRouter(store: Store): Router {
     res.json({ invocations: invocations.map(({ signedXdr: _signedXdr, operator: _operator, ...item }) => item) });
   }));
 
-  authRouter.post('/payments/:id/soroban/record', requireRole('consumer', 'admin'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/:id/soroban/record', requireRole('consumer', 'admin'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const input = parse(sorobanRecordSchema, req.body);
     const initial = await ownedPayment(userOf(req), req.params.id);
     return withPaymentLock(initial.id, async () => {
@@ -791,7 +814,7 @@ export function createApiRouter(store: Store): Router {
     });
   }));
 
-  authRouter.post('/payments/:id/soroban/reconcile', requireRole('consumer', 'admin'), asyncHandler(async (req, res) => {
+  authRouter.post('/payments/:id/soroban/reconcile', requireRole('consumer', 'admin'), requirePaymentFlowsEnabled, asyncHandler(async (req, res) => {
     const retryInput = parse(sorobanRetrySchema, req.body);
     const initial = await ownedPayment(userOf(req), req.params.id);
     return withPaymentLock(initial.id, async () => {

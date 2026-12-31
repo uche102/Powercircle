@@ -48,4 +48,15 @@ describe('PowerCircle theme preference', () => {
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.textContent).not.toContain('Play short video');
   });
+
+  it('keeps the public site login-free while linking directly to the planner', async () => {
+    await act(async () => root.render(<MemoryRouter><Layout><p>Page content</p></Layout></MemoryRouter>));
+    expect([...container.querySelectorAll('a')].some((link) => link.textContent?.includes('Energy planner'))).toBe(true);
+    expect(container.textContent).not.toContain('Sign in');
+    expect(container.textContent).not.toContain('Get started');
+    expect(container.textContent).not.toContain('Join the marketplace');
+    expect(container.textContent).not.toContain('Marketplace');
+    expect(container.textContent).not.toContain('Stellar Testnet');
+    expect(container.textContent).toContain('No payment processing');
+  });
 });

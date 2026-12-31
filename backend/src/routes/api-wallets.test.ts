@@ -13,7 +13,7 @@ import { createApiRouter } from './api';
 
 let server: Server | undefined;
 async function startApi(store: Store): Promise<string> {
-  const app = express(); app.use(express.json()); app.use('/api', createApiRouter(store));
+  const app = express(); app.use(express.json()); app.use('/api', createApiRouter(store, { publicUserAccountsEnabled: true }));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof DomainError) return res.status(error.statusCode).json({ error: error.message });
     return res.status(500).json({ error: 'Test server error.' });

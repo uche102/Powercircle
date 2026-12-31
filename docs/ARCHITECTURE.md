@@ -2,7 +2,7 @@
 
 ## Status
 
-PowerCircle is a marketplace MVP. All provider, location, plan, review and availability records shipped with the app are **demonstration data**, not claims about real companies or electricity delivery. Provider verification means only that platform staff reviewed submitted documents; it is not a regulatory licence.
+PowerCircle is currently a planner-first household electricity tool. Public provider discovery and payment UI are paused; provider records, private reviewer tooling, Stellar and Soroban implementations remain as legacy backend capabilities. Payment-mutating API routes return HTTP 503 unless `PAYMENT_FLOWS_ENABLED=true` is explicitly configured, and the background payment reconciler is off by default. The workflow and payment details below describe retained legacy architecture, not the current public user journey. Planner figures are estimates, not live appliance measurements or electricity-delivery claims.
 
 ## Choices
 
