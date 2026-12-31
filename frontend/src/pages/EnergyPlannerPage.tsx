@@ -15,7 +15,18 @@ function readPlan(): SavedPlan {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SavedPlan;
-      if (Array.isArray(parsed.appliances) && typeof parsed.tariff === 'number') return parsed;
+      if (Array.isArray(parsed.appliances) && typeof parsed.tariff === 'number') {
+        const appliances = parsed.appliances.map((item) => {
+          const defaultValues = item.watts === 100 && item.hoursPerDay === 1 && item.quantity === 1 && !item.backup;
+          const untouchedLegacyCustom = item.name === 'New appliance' && defaultValues && !item.helper;
+          const legacyMyAppliance = item.name === 'My appliance' && defaultValues && item.helper?.startsWith('If you do not know the wattage, choose a common appliance estimate above');
+          if (untouchedLegacyCustom || legacyMyAppliance) {
+            return { ...item, name: '', watts: 0, helper: 'Add the appliance name and its wattage when you find it. Until then, this item is not included in the energy estimate.' };
+          }
+          return item;
+        });
+        return { appliances, tariff: parsed.tariff };
+      }
     }
   } catch { /* Keep the planner available if storage is blocked or contains invalid data. */ }
   return { appliances: starterAppliances, tariff: 0 };
@@ -37,6 +48,7 @@ export default function EnergyPlannerPage() {
   const [meterEnd, setMeterEnd] = useState('');
   const [meterDays, setMeterDays] = useState('30');
   const [selectedPreset, setSelectedPreset] = useState('');
+  const [focusNewApplianceId, setFocusNewApplianceId] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState('');
   const totals = useMemo(() => estimateEnergy(appliances, tariff), [appliances, tariff]);
   const meter = useMemo(() => {
@@ -52,6 +64,12 @@ export default function EnergyPlannerPage() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ appliances, tariff })); } catch { /* Saving is optional; calculations stay in memory. */ }
   }, [appliances, tariff]);
 
+  useEffect(() => {
+    if (!focusNewApplianceId) return;
+    document.getElementById(`appliance-name-${focusNewApplianceId}`)?.focus();
+    setFocusNewApplianceId(null);
+  }, [focusNewApplianceId]);
+
   const updateAppliance = (id: string, patch: Partial<Appliance>) => {
     setAppliances((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
   };
@@ -62,10 +80,14 @@ export default function EnergyPlannerPage() {
     setAppliances((current) => [...current, { ...preset, id: newId() }]);
     setSelectedPreset('');
   };
-  const addCustomAppliance = () => setAppliances((current) => [...current, {
-    id: newId(), name: 'My appliance', watts: 100, hoursPerDay: 1, quantity: 1, backup: false,
-    helper: 'If you do not know the wattage, choose a common appliance estimate above or check the label.',
-  }]);
+  const addCustomAppliance = () => {
+    const id = newId();
+    setAppliances((current) => [...current, {
+      id, name: '', watts: 0, hoursPerDay: 1, quantity: 1, backup: false,
+      helper: 'Add the appliance name and its wattage when you find it. Until then, this item is not included in the energy estimate.',
+    }]);
+    setFocusNewApplianceId(id);
+  };
   const resetPlan = () => {
     setAppliances(starterAppliances.map((item) => ({ ...item })));
     setTariff(0);
@@ -100,21 +122,30 @@ export default function EnergyPlannerPage() {
           <button type="button" className="btn-primary" onClick={addSelectedPreset} disabled={!selectedPreset}>+ Add selected</button>
           <button type="button" className="btn-ghost" onClick={addCustomAppliance}>Add custom</button>
         </div>
-        <p className="mt-2 text-xs leading-5 text-slate-500">Watts describe how much power an appliance uses while on. Set Hours/day for one appliance and Quantity for how many you have. Common-appliance values are starting estimates, not exact specifications. A refrigerator cycles on and off, so its hours are an equivalent estimate.</p>
+        <p className="mt-2 text-xs leading-5 text-slate-500">Hours/day is how long one item is used; Quantity is how many you have. Preset wattages are rough starting estimates. For a fridge, hours are equivalent full-power time because it switches on and off.</p>
+        <details className="mt-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+          <summary className="cursor-pointer text-sm font-bold text-forest-800">I don’t know the watts — where do I look?</summary>
+          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-600">
+            <li>Check the appliance rating sticker or plate, or its manual. Look for a number followed by <strong>W</strong> or the word “watts.”</li>
+            <li>If it says <strong>kW</strong>, multiply by 1,000. For example, 0.75 kW is 750 W.</li>
+            <li>If you cannot find a rating, choose the closest common appliance above and use its clearly marked rough estimate. You can rename it and edit every value.</li>
+          </ol>
+          <p className="mt-3 text-xs leading-5 text-slate-500">A custom appliance starts with watts blank, so it is not counted until you enter a value. Do not treat a rough preset as an exact measurement.</p>
+        </details>
         <div className="mt-6 space-y-3">
           {appliances.length === 0 && <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">No appliances added yet. Add one to start your estimate.</div>}
           {appliances.map((item) => <div key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
-              <div className="min-w-0 flex-1"><label className="label" htmlFor={`appliance-name-${item.id}`}>Appliance</label><input id={`appliance-name-${item.id}`} className="input" maxLength={70} value={item.name} onChange={(event) => updateAppliance(item.id, { name: event.target.value, helper: 'Your appliance name was changed; the wattage is still only a starting estimate.' })} />{item.helper && <p className="mt-1 text-[11px] leading-4 text-slate-500">{item.helper}</p>}</div>
+              <div className="min-w-0 flex-1"><label className="label" htmlFor={`appliance-name-${item.id}`}>Appliance</label><input id={`appliance-name-${item.id}`} className="input" maxLength={70} placeholder="e.g. Water pump" value={item.name} onChange={(event) => updateAppliance(item.id, { name: event.target.value })} />{item.helper && <p className="mt-1 text-[11px] leading-4 text-slate-500">{item.helper}</p>}</div>
               <div className="grid grid-cols-3 gap-3 lg:w-[390px]">
-                <div><label className="label" htmlFor={`appliance-watts-${item.id}`}>Watts</label><input id={`appliance-watts-${item.id}`} className="input" type="number" min="0" max="100000" step="1" inputMode="decimal" value={item.watts} onChange={(event) => updateAppliance(item.id, { watts: Math.max(0, Number(event.target.value)) })} /></div>
+                <div><label className="label" htmlFor={`appliance-watts-${item.id}`}>Watts</label><input id={`appliance-watts-${item.id}`} className="input" type="number" min="0" max="100000" step="1" inputMode="decimal" placeholder="Enter watts" value={item.watts || ''} onChange={(event) => updateAppliance(item.id, { watts: Math.max(0, Number(event.target.value)) })} /></div>
                 <div><label className="label" htmlFor={`appliance-hours-${item.id}`}>Hours/day</label><input id={`appliance-hours-${item.id}`} className="input" type="number" min="0" max="24" step="0.5" inputMode="decimal" value={item.hoursPerDay} onChange={(event) => updateAppliance(item.id, { hoursPerDay: Math.min(24, Math.max(0, Number(event.target.value))) })} /></div>
                 <div><label className="label" htmlFor={`appliance-qty-${item.id}`}>Quantity</label><input id={`appliance-qty-${item.id}`} className="input" type="number" min="0" max="500" step="1" inputMode="numeric" value={item.quantity} onChange={(event) => updateAppliance(item.id, { quantity: Math.min(500, Math.max(0, Number(event.target.value))) })} /></div>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
               <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" className="h-4 w-4 accent-forest-700" checked={item.backup} onChange={(event) => updateAppliance(item.id, { backup: event.target.checked })} /> Include as an essential backup load</label>
-              <div className="flex items-center gap-4"><span className="text-xs font-semibold text-forest-700">{number.format(item.watts * item.hoursPerDay * item.quantity / 1000)} kWh/day</span><button type="button" className="text-xs font-bold text-red-600 hover:text-red-800" onClick={() => setAppliances((current) => current.filter((appliance) => appliance.id !== item.id))} aria-label={`Remove ${item.name}`}>Remove</button></div>
+              <div className="flex items-center gap-4"><span className="text-xs font-semibold text-forest-700">{item.watts > 0 ? `${number.format(item.watts * item.hoursPerDay * item.quantity / 1000)} kWh/day` : 'Enter watts to estimate'}</span><button type="button" className="text-xs font-bold text-red-600 hover:text-red-800" onClick={() => setAppliances((current) => current.filter((appliance) => appliance.id !== item.id))} aria-label={`Remove ${item.name || 'custom appliance'}`}>Remove</button></div>
             </div>
           </div>)}
         </div>
