@@ -52,7 +52,7 @@ async function fixture(): Promise<Fixture> {
   });
   const app = express();
   app.use(express.json());
-  app.use('/api', createApiRouter(store));
+  app.use('/api', createApiRouter(store, { paymentFlowsEnabled: true }));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof DomainError) return res.status(error.statusCode).json({ error: error.message });
     return res.status(500).json({ error: 'Test server error.' });

@@ -55,5 +55,8 @@ describe('PowerCircle theme preference', () => {
     expect(container.textContent).not.toContain('Sign in');
     expect(container.textContent).not.toContain('Get started');
     expect(container.textContent).not.toContain('Join the marketplace');
+    expect(container.textContent).not.toContain('Marketplace');
+    expect(container.textContent).not.toContain('Stellar Testnet');
+    expect(container.textContent).toContain('No payment processing');
   });
 });

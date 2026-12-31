@@ -1,23 +1,10 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './lib/auth';
-import { VarialWalletProvider } from './lib/varialWalletContext';
 import LandingPage from './pages/LandingPage';
-import MarketplacePage from './pages/MarketplacePage';
 import EnergyPlannerPage from './pages/EnergyPlannerPage';
-import ProviderDetailsPage from './pages/ProviderDetailsPage';
 import AboutPage from './pages/AboutPage';
 import SignInPage from './pages/SignInPage';
-import ConsumerDashboardPage from './pages/ConsumerDashboardPage';
-import RequestsPage from './pages/RequestsPage';
-import RequestDetailsPage from './pages/RequestDetailsPage';
-import SubscriptionsPage from './pages/SubscriptionsPage';
-import PaymentsPage from './pages/PaymentsPage';
-import SettingsPage from './pages/SettingsPage';
-import ProviderDashboardPage from './pages/ProviderDashboardPage';
-import ProviderProfilePage from './pages/ProviderProfilePage';
-import ProviderServicesPage from './pages/ProviderServicesPage';
-import ProviderRequestsPage from './pages/ProviderRequestsPage';
 import InternalVerificationReviewPage from './pages/InternalVerificationReviewPage';
 import NotFoundPage from './pages/NotFoundPage';
 
@@ -65,31 +52,28 @@ function CardMotionController() {
   return null;
 }
 
+const plannerRedirect = <Navigate to="/energy-planner" replace />;
+
 export default function App() {
-  return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><CardMotionController /><Routes>
+  return <BrowserRouter><AuthProvider><ScrollToTop /><CardMotionController /><Routes>
     <Route path="/" element={<LandingPage />} />
     <Route path="/energy-planner" element={<EnergyPlannerPage />} />
-    <Route path="/marketplace" element={<MarketplacePage />} />
-    <Route path="/discover" element={<MarketplacePage />} />
-    <Route path="/providers/:id" element={<ProviderDetailsPage />} />
     <Route path="/about" element={<AboutPage />} />
-    <Route path="/signin" element={<Navigate to="/energy-planner" replace />} />
-    <Route path="/register" element={<Navigate to="/energy-planner" replace />} />
-    <Route path="/provider-owner/setup" element={<Navigate to="/energy-planner" replace />} />
     <Route path="/internal/signin" element={<SignInPage />} />
     <Route path="/internal/review" element={<InternalVerificationReviewPage />} />
-    <Route path="/dashboard" element={<ConsumerDashboardPage />} />
-    <Route path="/requests" element={<RequestsPage />} />
-    <Route path="/requests/:id" element={<RequestDetailsPage />} />
-    <Route path="/subscriptions" element={<SubscriptionsPage role="consumer" />} />
-    <Route path="/payments" element={<PaymentsPage role="consumer" />} />
-    <Route path="/settings" element={<SettingsPage />} />
-    <Route path="/provider" element={<ProviderDashboardPage />} />
-    <Route path="/provider/profile" element={<ProviderProfilePage />} />
-    <Route path="/provider/services" element={<ProviderServicesPage />} />
-    <Route path="/provider/requests" element={<ProviderRequestsPage />} />
-    <Route path="/provider/subscriptions" element={<SubscriptionsPage role="provider" />} />
-    <Route path="/provider/payments" element={<PaymentsPage role="provider" />} />
+    <Route path="/signin" element={plannerRedirect} />
+    <Route path="/register" element={plannerRedirect} />
+    <Route path="/provider-owner/setup" element={plannerRedirect} />
+    <Route path="/marketplace" element={plannerRedirect} />
+    <Route path="/discover" element={plannerRedirect} />
+    <Route path="/providers/:id" element={plannerRedirect} />
+    <Route path="/payments" element={plannerRedirect} />
+    <Route path="/provider/payments" element={plannerRedirect} />
+    <Route path="/provider/*" element={plannerRedirect} />
+    <Route path="/dashboard" element={plannerRedirect} />
+    <Route path="/requests/*" element={plannerRedirect} />
+    <Route path="/subscriptions" element={plannerRedirect} />
+    <Route path="/settings" element={plannerRedirect} />
     <Route path="*" element={<NotFoundPage />} />
-  </Routes></VarialWalletProvider></AuthProvider></BrowserRouter>;
+  </Routes></AuthProvider></BrowserRouter>;
 }

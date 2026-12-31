@@ -12,6 +12,7 @@ import {
   prepareStellarPayment, reconcileStellarPayment, stellarTransactionHash, submitAndVerifyStellarPayment,
 } from '../lib/stellar';
 import { signSession } from '../middleware/auth';
+import { hashPassword } from '../lib/passwords';
 import { TESTNET_DEMO_RECEIVER } from '../lib/stellar';
 import type { Payment, User } from '../types';
 import { createApiRouter } from './api';
@@ -45,7 +46,7 @@ interface Fixture {
 
 let server: Server | undefined;
 
-async function fixture(): Promise<Fixture> {
+async function fixture(paymentFlowsEnabled = true): Promise<Fixture> {
   const store = new DemoStore();
   const consumer = (await store.findUserById('demo-consumer'))!;
   const source = Keypair.random();
@@ -63,7 +64,7 @@ async function fixture(): Promise<Fixture> {
 
   const app = express();
   app.use(express.json());
-  app.use('/api', createApiRouter(store));
+  app.use('/api', createApiRouter(store, { paymentFlowsEnabled }));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof DomainError) return res.status(error.statusCode).json({ error: error.message });
     return res.status(500).json({ error: 'Test server error.' });
@@ -82,6 +83,54 @@ afterEach(async () => {
 });
 
 describe('payment API submission boundary (mocked network)', () => {
+  it('rejects payment creation while payment flows are paused by default', async () => {
+    const f = await fixture(false);
+    const before = await f.store.listPayments(f.consumer);
+    const response = await fetch(`${f.baseUrl}/payments/stellar/prepare`, {
+      method: 'POST', headers: { authorization: `Bearer ${f.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Payment flows are temporarily paused.' });
+    expect(await f.store.listPayments(f.consumer)).toHaveLength(before.length);
+  });
+
+  it('keeps provider discovery and public account creation paused by default', async () => {
+    const f = await fixture(false);
+    const listings = await fetch(`${f.baseUrl}/providers`);
+    expect(listings.status).toBe(503);
+    expect(await listings.json()).toEqual({ error: 'Public provider discovery is temporarily paused.' });
+
+    const registration = await fetch(`${f.baseUrl}/auth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Visitor', email: 'visitor@example.test', password: 'not-used', role: 'consumer' }),
+    });
+    expect(registration.status).toBe(503);
+    expect(await registration.json()).toEqual({ error: 'Public consumer and provider accounts are currently unavailable.' });
+
+    const signupPage = await fetch(`${f.baseUrl}/auth/register`, { redirect: 'manual' });
+    expect(signupPage.status).toBe(302);
+    expect(signupPage.headers.get('location')).toBe('https://powercircle.vercel.app/energy-planner');
+
+    const password = 'long-test-password';
+    const passwordHash = await hashPassword(password);
+    await f.store.createUser({ name: 'Consumer', email: 'consumer-pause@example.test', passwordHash, role: 'consumer' });
+    const consumerLogin = await fetch(`${f.baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'consumer-pause@example.test', password }),
+    });
+    expect(consumerLogin.status).toBe(403);
+    expect(await consumerLogin.json()).toEqual({ error: 'Consumer and provider sign-in is currently unavailable.' });
+
+    await f.store.createUser({ name: 'Reviewer', email: 'reviewer@example.test', passwordHash, role: 'admin' });
+    const reviewerLogin = await fetch(`${f.baseUrl}/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'reviewer@example.test', password }),
+    });
+    expect(reviewerLogin.status).toBe(200);
+    expect((await reviewerLogin.json()).user.role).toBe('admin');
+  });
+
   it('returns an indicative NGN estimate for a manually chosen XLM amount without creating a payment', async () => {
     const f = await fixture();
     vi.stubEnv('NGN_PER_XLM', '1500.00');

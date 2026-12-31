@@ -70,7 +70,7 @@ export default function EnergyPlannerPage() {
   };
 
   return <Layout><div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-    <PageHeader eyebrow="Free household tool · no account required" title="Plan your household electricity use." description="Estimate daily and monthly appliance energy use, compare it with your meter, and get a rough solar and battery starting point. Your appliance list is saved only in this browser." actions={<Link to="/marketplace" className="btn-ghost">Explore provider listings</Link>} />
+    <PageHeader eyebrow="Free household tool · no account required" title="Plan your household electricity use." description="Estimate daily and monthly appliance energy use, compare it with your meter, and get a rough solar and battery starting point. Your appliance list is saved only in this browser." actions={<Link to="/about" className="btn-ghost">How this planner works</Link>} />
 
     <div className="mb-7 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-950"><strong>Planning estimate, not a meter reading.</strong> Starter appliances and usage values are examples. Replace them with the wattage on your appliance labels and your typical daily use. Actual device-by-device measurements require a meter or smart plug.</div>
 

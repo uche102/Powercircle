@@ -31,13 +31,20 @@ async function main() {
   // Keep the deployed web app working when CORS_ORIGIN was not configured;
   // OPTIONS must be answered before the authenticated API router is reached.
   app.use(cors({ origin: corsOrigins, credentials: true }));
-  app.get('/', (_req, res) => res.json({ name: 'PowerCircle API', status: 'ok', mode: store.mode }));
+  app.get('/', (_req, res) => res.json({
+    name: 'PowerCircle API', status: 'ok', mode: store.mode,
+    publicMarketplaceEnabled: process.env.PUBLIC_MARKETPLACE_ENABLED === 'true',
+    publicUserAccountsEnabled: process.env.PUBLIC_USER_ACCOUNTS_ENABLED === 'true',
+    paymentFlowsEnabled: process.env.PAYMENT_FLOWS_ENABLED === 'true',
+  }));
   app.use('/api', createApiRouter(store));
   app.use((_req, res) => res.status(404).json({ error: 'API route not found.' }));
   app.use(httpErrorHandler);
   const port = Number(process.env.PORT || 3001);
   const server = app.listen(port, '0.0.0.0', () => console.log(`PowerCircle API listening on 0.0.0.0:${port} (${store.mode} mode)`));
-  const stopPaymentReconciler = startHorizonPaymentReconciler(store);
+  const paymentFlowsEnabled = process.env.PAYMENT_FLOWS_ENABLED === 'true';
+  const stopPaymentReconciler = paymentFlowsEnabled ? startHorizonPaymentReconciler(store) : () => undefined;
+  if (!paymentFlowsEnabled) console.info('Payment flows are paused (PAYMENT_FLOWS_ENABLED is not true).');
   const shutdown = () => { stopPaymentReconciler(); server.close(() => process.exit(0)); };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
