@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './lib/auth';
+import { VarialWalletProvider } from './lib/varialWalletContext';
 import LandingPage from './pages/LandingPage';
 import EnergyPlannerPage from './pages/EnergyPlannerPage';
 import AboutPage from './pages/AboutPage';
@@ -55,7 +56,7 @@ function CardMotionController() {
 const plannerRedirect = <Navigate to="/energy-planner" replace />;
 
 export default function App() {
-  return <BrowserRouter><AuthProvider><ScrollToTop /><CardMotionController /><Routes>
+  return <BrowserRouter><AuthProvider><VarialWalletProvider><ScrollToTop /><CardMotionController /><Routes>
     <Route path="/" element={<LandingPage />} />
     <Route path="/energy-planner" element={<EnergyPlannerPage />} />
     <Route path="/about" element={<AboutPage />} />
@@ -75,5 +76,5 @@ export default function App() {
     <Route path="/subscriptions" element={plannerRedirect} />
     <Route path="/settings" element={plannerRedirect} />
     <Route path="*" element={<NotFoundPage />} />
-  </Routes></AuthProvider></BrowserRouter>;
+  </Routes></VarialWalletProvider></AuthProvider></BrowserRouter>;
 }

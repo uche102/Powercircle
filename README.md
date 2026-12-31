@@ -1,6 +1,6 @@
 # PowerCircle
 
-PowerCircle is a **planner-first household electricity tool**. The public site lets anyone estimate appliance use, compare total household meter readings, and explore rough solar and battery starting points without an account.
+PowerCircle is a **household energy-planning loop**. It helps people understand estimated appliance use, try what-if changes to a plan, compare it with total household meter readings when available, and update the plan over time—all without an account.
 
 > **Current product state:** public provider discovery, consumer/provider accounts, and all payment flows are paused. Legacy provider, wallet, Stellar and Soroban code and private reviewer tooling remain in the repository, but public marketplace and payment URLs redirect to the Energy Planner. Backend marketplace/account/payment APIs are disabled by default; payment mutations return HTTP 503 unless explicitly enabled with `PAYMENT_FLOWS_ENABLED=true`. No payment is available in the current public product.
 >
@@ -8,17 +8,27 @@ PowerCircle is a **planner-first household electricity tool**. The public site l
 
 ## Problem and solution
 
-Households often need a practical way to understand where their electricity goes before making equipment or usage decisions. PowerCircle provides an anonymous browser-based appliance calculator, optional meter comparison, user-entered tariff calculation, and rough backup-planning estimates.
+Households need a practical way to understand where their electricity goes and make plans they can revisit. PowerCircle provides an anonymous browser-based loop: build an appliance-use estimate, explore what-if changes, optionally compare against total household meter readings, and revise the plan as routines change. It also offers user-entered tariff calculations and rough backup-planning estimates.
 
 ## Key features
 
-- Appliance energy estimates from user-entered wattage, hours and quantity.
+- Common appliance presets with beginner-friendly starting wattage and usage estimates, plus editable wattage, hours and quantity.
+- A contextual next-step prompt highlights the largest modeled appliance estimate for review; it is not a measurement or promise of savings.
+- Optional Stellar Testnet plan anchoring: the connected user signs one low-fee Manage Data operation containing a salted SHA-256 fingerprint, not raw appliance or meter data. No payments or token transfers are part of this feature.
 - Household meter comparison using two readings and the number of days between them.
 - User-entered tariff only; no live rate is fetched or assumed.
 - Rough solar and battery starting points with assumptions and installer caveats.
 - Browser-local planner data; no account required and no planner data sent to PowerCircle.
 - Restricted internal reviewer sign-in remains separate from the public planner.
-- Provider discovery and payment features are paused; Stellar is not currently part of the public user journey.
+- Provider discovery and payment features are paused; the plan anchor does not process payments or send assets.
+
+### Stellar Testnet plan anchor
+
+A user can optionally connect VARIAL on Testnet and anchor the current plan's salted SHA-256 fingerprint using a single Stellar `Manage Data` operation. The transaction stores only the 64-character fingerprint under `powercircle:plan`; appliance entries, tariff and meter readings remain in browser storage. The wallet address and fingerprint transaction are public. A local proof file includes the salt needed to verify a plan later, so users should keep it private and backed up with the matching plan. Losing the salt means the commitment cannot be independently checked against that plan.
+
+PowerCircle requests the minimum base fee of **100 stroops (0.00001 XLM)** for one operation; the network may reject it if fee conditions change. Adding the data entry for the first time can increase the account's minimum reserve by **0.5 XLM**; this reserve is not spent as a fee, and subsequent updates reuse the same entry. Only Testnet is supported. This feature does not make a payment or transfer any token.
+
+Use an unlocked VARIAL wallet on Stellar Testnet with enough Testnet XLM for its fee and any first-entry reserve. After anchoring, open the returned Stellar Expert Testnet transaction link and verify the `Manage Data` operation, account, and fingerprint. Planner use never requires wallet access.
 
 ## Architecture
 
