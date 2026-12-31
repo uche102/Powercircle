@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { PageHeader } from '../components/ui';
-import { estimateEnergy, measuredEnergy, starterAppliances, type Appliance } from '../lib/energyCalculator';
+import { EnergyPlanAnchor } from '../components/EnergyPlanAnchor';
+import { commonAppliancePresets, estimateEnergy, measuredEnergy, starterAppliances, type Appliance } from '../lib/energyCalculator';
 
 const STORAGE_KEY = 'powercircle-energy-plan-v1';
 const naira = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 });
@@ -35,12 +36,17 @@ export default function EnergyPlannerPage() {
   const [meterStart, setMeterStart] = useState('');
   const [meterEnd, setMeterEnd] = useState('');
   const [meterDays, setMeterDays] = useState('30');
+  const [selectedPreset, setSelectedPreset] = useState('');
   const [savedMessage, setSavedMessage] = useState('');
   const totals = useMemo(() => estimateEnergy(appliances, tariff), [appliances, tariff]);
   const meter = useMemo(() => {
     if (!meterStart || !meterEnd || !meterDays) return null;
     return measuredEnergy(Number(meterStart), Number(meterEnd), Number(meterDays));
   }, [meterStart, meterEnd, meterDays]);
+  const focusAppliance = useMemo(() => appliances
+    .map((item) => ({ ...item, dailyKWh: item.watts * item.hoursPerDay * item.quantity / 1000 }))
+    .filter((item) => item.dailyKWh > 0)
+    .sort((a, b) => b.dailyKWh - a.dailyKWh)[0] ?? null, [appliances]);
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ appliances, tariff })); } catch { /* Saving is optional; calculations stay in memory. */ }
@@ -49,9 +55,16 @@ export default function EnergyPlannerPage() {
   const updateAppliance = (id: string, patch: Partial<Appliance>) => {
     setAppliances((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
   };
-  const addAppliance = () => setAppliances((current) => [...current, {
-    id: globalThis.crypto?.randomUUID?.() ?? `appliance-${Date.now()}`,
-    name: 'New appliance', watts: 100, hoursPerDay: 1, quantity: 1, backup: false,
+  const newId = () => globalThis.crypto?.randomUUID?.() ?? `appliance-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const addSelectedPreset = () => {
+    const preset = commonAppliancePresets.find((item) => item.name === selectedPreset);
+    if (!preset) return;
+    setAppliances((current) => [...current, { ...preset, id: newId() }]);
+    setSelectedPreset('');
+  };
+  const addCustomAppliance = () => setAppliances((current) => [...current, {
+    id: newId(), name: 'My appliance', watts: 100, hoursPerDay: 1, quantity: 1, backup: false,
+    helper: 'If you do not know the wattage, choose a common appliance estimate above or check the label.',
   }]);
   const resetPlan = () => {
     setAppliances(starterAppliances.map((item) => ({ ...item })));
@@ -59,20 +72,16 @@ export default function EnergyPlannerPage() {
     setSavedMessage('Example plan restored. Change the sample values to match your home.');
     window.setTimeout(() => setSavedMessage(''), 3500);
   };
-  const savePlan = () => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ appliances, tariff }));
-      setSavedMessage('Saved on this device. No account needed.');
-    } catch {
-      setSavedMessage('Your estimate is ready, but this browser could not save it.');
-    }
-    window.setTimeout(() => setSavedMessage(''), 3500);
-  };
-
   return <Layout><div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-    <PageHeader eyebrow="Free household tool · no account required" title="Plan your household electricity use." description="Estimate daily and monthly appliance energy use, compare it with your meter, and get a rough solar and battery starting point. Your appliance list is saved only in this browser." actions={<Link to="/about" className="btn-ghost">How this planner works</Link>} />
+    <PageHeader eyebrow="Your household energy loop · no account required" title="Understand your power. Plan what to do next." description="Build a simple picture of your household use, try changes in your plan, then compare with your meter when you can. Come back and adjust as your routine changes." actions={<Link to="/about" className="btn-ghost">How this planner works</Link>} />
 
-    <div className="mb-7 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-950"><strong>Planning estimate, not a meter reading.</strong> Starter appliances and usage values are examples. Replace them with the wattage on your appliance labels and your typical daily use. Actual device-by-device measurements require a meter or smart plug.</div>
+    <div className="mb-5 flex flex-wrap items-center gap-2 text-xs font-bold text-slate-500" aria-label="PowerCircle steps">{['Understand', 'Plan', 'Try', 'Measure', 'Improve'].map((step, index) => <span key={step} className="inline-flex items-center gap-2"><span className="rounded-full bg-forest-50 px-3 py-1.5 text-forest-800">{step}</span>{index < 4 && <span aria-hidden="true" className="text-electric-600">→</span>}</span>)}</div>
+    <div className="mb-7 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-950"><strong>Start with a typical estimate.</strong> Choose common appliances below and we will fill in example watts and daily hours. These are planning estimates, not measurements; appliance models vary, so use the label values when you can. You can change every value later.</div>
+
+    <section className="mb-7 rounded-2xl border border-electric-200 bg-forest-50/70 p-5 sm:flex sm:items-center sm:justify-between sm:gap-6" aria-live="polite">
+      <div><p className="text-xs font-bold uppercase tracking-widest text-electric-700">A useful next step</p>{focusAppliance ? <><h2 className="mt-2 text-lg font-extrabold text-forest-900">Review your {focusAppliance.name} estimate</h2><p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">It is currently the largest item in your plan at about {number.format(focusAppliance.dailyKWh)} kWh/day. Check whether its hours and quantity look like your routine, or try changing them to see how your estimate changes. This is a planning prompt, not a measured reading or promise of savings.</p></> : <><h2 className="mt-2 text-lg font-extrabold text-forest-900">Add one appliance to begin</h2><p className="mt-1 text-sm leading-6 text-slate-600">Choose a familiar appliance below. You can start with our rough estimate and adjust it later.</p></>}</div>
+      <a href="#appliance-list" className="btn-primary mt-4 inline-flex shrink-0 sm:mt-0">{focusAppliance ? 'Review my plan' : 'Add an appliance'} ↓</a>
+    </section>
 
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <Metric label="Estimated daily use" value={`${number.format(totals.dailyKWh)} kWh`} detail="Calculated from the appliance list below." />
@@ -82,18 +91,23 @@ export default function EnergyPlannerPage() {
     </div>
 
     <div className="mt-8 grid items-start gap-7 xl:grid-cols-[minmax(0,1.45fr)_minmax(300px,.75fr)]">
-      <section className="card p-5 sm:p-7" aria-labelledby="appliance-heading">
+      <section id="appliance-list" className="card scroll-mt-24 p-5 sm:p-7" aria-labelledby="appliance-heading">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-          <div><p className="text-xs font-bold uppercase tracking-widest text-electric-600">Your home</p><h2 id="appliance-heading" className="mt-2 text-2xl font-extrabold text-forest-900">Appliance list</h2><p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">Use average watts where you know them. For cycling appliances like fridges, estimate equivalent full-power hours rather than entering 24 hours.</p></div>
-          <button type="button" className="btn-primary shrink-0" onClick={addAppliance}>+ Add appliance</button>
+          <div><p className="text-xs font-bold uppercase tracking-widest text-electric-600">Your home</p><h2 id="appliance-heading" className="mt-2 text-2xl font-extrabold text-forest-900">What do you use at home?</h2><p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">You do not need to know watts. Pick a common appliance and start with our rough estimate, then change the hours and quantity to match your home.</p></div>
         </div>
+        <div className="mt-5 grid gap-3 rounded-2xl border border-electric-200 bg-forest-50/70 p-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
+          <div><label className="label" htmlFor="common-appliance">Choose a common appliance</label><select id="common-appliance" className="input" value={selectedPreset} onChange={(event) => setSelectedPreset(event.target.value)}><option value="">Select an appliance…</option>{commonAppliancePresets.map((item) => <option key={item.name} value={item.name}>{item.name} · about {item.watts} W</option>)}</select></div>
+          <button type="button" className="btn-primary" onClick={addSelectedPreset} disabled={!selectedPreset}>+ Add selected</button>
+          <button type="button" className="btn-ghost" onClick={addCustomAppliance}>Add custom</button>
+        </div>
+        <p className="mt-2 text-xs leading-5 text-slate-500">Watts describe how much power an appliance uses while on. Set Hours/day for one appliance and Quantity for how many you have. Common-appliance values are starting estimates, not exact specifications. A refrigerator cycles on and off, so its hours are an equivalent estimate.</p>
         <div className="mt-6 space-y-3">
           {appliances.length === 0 && <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">No appliances added yet. Add one to start your estimate.</div>}
           {appliances.map((item) => <div key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
-              <div className="min-w-0 flex-1"><label className="label" htmlFor={`appliance-name-${item.id}`}>Appliance</label><input id={`appliance-name-${item.id}`} className="input" maxLength={70} value={item.name} onChange={(event) => updateAppliance(item.id, { name: event.target.value })} /></div>
+              <div className="min-w-0 flex-1"><label className="label" htmlFor={`appliance-name-${item.id}`}>Appliance</label><input id={`appliance-name-${item.id}`} className="input" maxLength={70} value={item.name} onChange={(event) => updateAppliance(item.id, { name: event.target.value, helper: 'Your appliance name was changed; the wattage is still only a starting estimate.' })} />{item.helper && <p className="mt-1 text-[11px] leading-4 text-slate-500">{item.helper}</p>}</div>
               <div className="grid grid-cols-3 gap-3 lg:w-[390px]">
-                <div><label className="label" htmlFor={`appliance-watts-${item.id}`}>Avg. watts</label><input id={`appliance-watts-${item.id}`} className="input" type="number" min="0" max="100000" step="1" inputMode="decimal" value={item.watts} onChange={(event) => updateAppliance(item.id, { watts: Math.max(0, Number(event.target.value)) })} /></div>
+                <div><label className="label" htmlFor={`appliance-watts-${item.id}`}>Watts</label><input id={`appliance-watts-${item.id}`} className="input" type="number" min="0" max="100000" step="1" inputMode="decimal" value={item.watts} onChange={(event) => updateAppliance(item.id, { watts: Math.max(0, Number(event.target.value)) })} /></div>
                 <div><label className="label" htmlFor={`appliance-hours-${item.id}`}>Hours/day</label><input id={`appliance-hours-${item.id}`} className="input" type="number" min="0" max="24" step="0.5" inputMode="decimal" value={item.hoursPerDay} onChange={(event) => updateAppliance(item.id, { hoursPerDay: Math.min(24, Math.max(0, Number(event.target.value))) })} /></div>
                 <div><label className="label" htmlFor={`appliance-qty-${item.id}`}>Quantity</label><input id={`appliance-qty-${item.id}`} className="input" type="number" min="0" max="500" step="1" inputMode="numeric" value={item.quantity} onChange={(event) => updateAppliance(item.id, { quantity: Math.min(500, Math.max(0, Number(event.target.value))) })} /></div>
               </div>
@@ -106,7 +120,7 @@ export default function EnergyPlannerPage() {
         </div>
         <div className="mt-6 grid gap-4 rounded-2xl bg-slate-50 p-4 sm:grid-cols-[1fr_auto] sm:items-end">
           <div><label className="label" htmlFor="tariff">Your electricity tariff (₦ per kWh)</label><input id="tariff" className="input" type="number" min="0" max="1000000" step="0.01" inputMode="decimal" value={tariff || ''} placeholder="Enter your rate" onChange={(event) => setTariff(Math.max(0, Number(event.target.value)))} /><p className="mt-2 text-xs leading-5 text-slate-500">Enter the rate that applies to you. PowerCircle does not fetch or assume a current tariff.</p></div>
-          <div className="flex gap-2"><button type="button" className="btn-ghost" onClick={resetPlan}>Reset examples</button><button type="button" className="btn-primary" onClick={savePlan}>Save on this device</button></div>
+          <div className="flex flex-wrap items-center gap-3"><span className="text-xs text-slate-500">Your changes save automatically on this device.</span><button type="button" className="btn-ghost" onClick={resetPlan}>Reset to examples</button></div>
         </div>
         {savedMessage && <p className="mt-3 text-sm font-semibold text-forest-700" role="status">{savedMessage}</p>}
       </section>
@@ -128,6 +142,8 @@ export default function EnergyPlannerPage() {
       </div>
     </div>
 
-    <p className="mt-8 text-center text-xs leading-5 text-slate-500">No account required. Your plan stays in this browser and is not sent to PowerCircle. <Link to="/about" className="font-semibold text-forest-700 underline underline-offset-2">About PowerCircle</Link></p>
+    <EnergyPlanAnchor plan={{ appliances, tariffNGN: tariff }} />
+
+    <p className="mt-8 text-center text-xs leading-5 text-slate-500">No account required for planning. Your plan saves automatically in this browser and is not sent to PowerCircle. The optional Stellar action publishes only a salted hash. <Link to="/about" className="font-semibold text-forest-700 underline underline-offset-2">About PowerCircle</Link></p>
   </div></Layout>;
 }

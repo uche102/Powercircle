@@ -27,9 +27,12 @@ afterEach(async () => {
 describe('planner-first homepage', () => {
   it('promotes household planning without fabricated plan prices or payment claims', async () => {
     await act(async () => root.render(<MemoryRouter><LandingPage /></MemoryRouter>));
-    expect(container.textContent).toContain('Understand your energy.');
+    expect(container.textContent).toContain('Make sense of home power.');
+    expect(container.textContent).toContain('The PowerCircle loop');
+    expect(container.textContent).toContain('Improve');
     expect(container.textContent).toContain('Open the energy planner');
-    expect(container.textContent).toContain('No account');
+    expect(container.textContent).toContain('No login needed for planning');
+    expect(container.textContent).toContain('Optional Testnet proof');
     expect(container.textContent).toContain('No payment');
     expect(container.textContent).not.toContain('Marketplace');
     expect(container.textContent).not.toContain('Stellar');
