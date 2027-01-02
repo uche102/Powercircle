@@ -13,6 +13,7 @@
   "dependencies": {
     "@stellar/stellar-sdk": "^17.5.0",
     "@stellar/varial-sdk": "^7.0.0",
+    "docx": "^9.24.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.18.8"

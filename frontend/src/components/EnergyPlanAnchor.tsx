@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useVarialWallet } from '../lib/varialWalletContext';
 import type { PlanForAnchor } from '../lib/stellarPlanAnchor';
+import { createPlanProofDocument } from '../lib/planProofDocument';
 import { PLAN_ANCHOR_FEE_XLM, PLAN_ANCHOR_PROOF_STORAGE_KEY } from '../lib/stellarPlanAnchorConstants';
 
 type AnchorProof = { commitment: string; salt: string; createdAt: string; transactionHash: string; address: string };
@@ -29,6 +30,7 @@ function errorMessage(reason: unknown) {
 export function EnergyPlanAnchor({ plan }: { plan: PlanForAnchor }) {
   const { wallet, connecting, connect, error: walletError } = useVarialWallet();
   const [anchoring, setAnchoring] = useState(false);
+  const [downloadingProof, setDownloadingProof] = useState(false);
   const [error, setError] = useState('');
   const [justAnchored, setJustAnchored] = useState(false);
   const [proof, setProof] = useState<AnchorProof | null>(readLastProof);
@@ -61,24 +63,25 @@ export function EnergyPlanAnchor({ plan }: { plan: PlanForAnchor }) {
     }
   };
 
-  const downloadProof = () => {
+  const downloadProof = async () => {
     if (!proof) return;
-    const file = new Blob([JSON.stringify({
-      product: 'PowerCircle',
-      network: 'Stellar Testnet',
-      transactionHash: proof.transactionHash,
-      account: proof.address,
-      commitment: proof.commitment,
-      salt: proof.salt,
-      createdAt: proof.createdAt,
-      note: 'This file contains the private salt needed to verify the plan commitment. It does not contain the plan itself. Keep it private and backed up with the matching plan.',
-    }, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(file);
-    const anchorElement = document.createElement('a');
-    anchorElement.href = url;
-    anchorElement.download = `powercircle-plan-proof-${proof.transactionHash.slice(0, 10)}.json`;
-    anchorElement.click();
-    URL.revokeObjectURL(url);
+    setError('');
+    setDownloadingProof(true);
+    try {
+      const file = await createPlanProofDocument(proof);
+      const url = URL.createObjectURL(file);
+      const anchorElement = document.createElement('a');
+      anchorElement.href = url;
+      anchorElement.download = `powercircle-plan-proof-${proof.transactionHash.slice(0, 10)}.docx`;
+      document.body.appendChild(anchorElement);
+      anchorElement.click();
+      anchorElement.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setError('Could not create the Word proof document. Please try again.');
+    } finally {
+      setDownloadingProof(false);
+    }
   };
 
   return <section className="mt-8 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 sm:p-6" aria-labelledby="stellar-anchor-heading">
@@ -95,8 +98,8 @@ export function EnergyPlanAnchor({ plan }: { plan: PlanForAnchor }) {
       <p className="text-sm font-bold text-emerald-900">{justAnchored ? 'Plan fingerprint recorded on Stellar Testnet.' : 'Latest saved Testnet plan anchor (may be an earlier version).'}</p>
       <p className="mt-1 break-all text-xs text-emerald-900">SHA-256 · {proof.commitment}</p>
       <a className="mt-2 inline-block break-all text-xs font-semibold text-emerald-800 underline" href={`https://stellar.expert/explorer/testnet/tx/${proof.transactionHash}`} target="_blank" rel="noreferrer">View transaction · {proof.transactionHash}</a>
-      <p className="mt-2 text-xs leading-5 text-emerald-800">Download the private proof file to verify this exact plan later. It contains the salt, not your appliance data.</p>
-      <button type="button" className="btn-ghost mt-2 !min-h-9 !px-3 !py-1.5 text-xs" onClick={downloadProof}>Download private proof</button>
+      <p className="mt-2 text-xs leading-5 text-emerald-800">Download a Word document with the private salt and transaction details. It contains no appliance data.</p>
+      <button type="button" className="btn-ghost mt-2 !min-h-9 !px-3 !py-1.5 text-xs" onClick={downloadProof} disabled={downloadingProof}>{downloadingProof ? 'Preparing Word document…' : 'Download private proof (.docx)'}</button>
     </div>}
   </section>;
 }

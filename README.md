@@ -25,7 +25,7 @@ Households need a practical way to understand where their electricity goes and m
 
 ### Stellar Testnet plan anchor
 
-A user can optionally connect VARIAL on Testnet and anchor the current plan's salted SHA-256 fingerprint using a single Stellar `Manage Data` operation. The transaction stores only the 64-character fingerprint under `powercircle:plan`; appliance entries, tariff and meter readings remain in browser storage. The wallet address and fingerprint transaction are public. A local proof file includes the salt needed to verify a plan later, so users should keep it private and backed up with the matching plan. Losing the salt means the commitment cannot be independently checked against that plan.
+A user can optionally connect VARIAL on Testnet and anchor the current plan's salted SHA-256 fingerprint using a single Stellar `Manage Data` operation. The transaction stores only the 64-character fingerprint under `powercircle:plan`; appliance entries, tariff and meter readings remain in browser storage. The wallet address and fingerprint transaction are public. An optional Word document (`.docx`) includes the salt needed to verify a plan later, so users should keep it private and backed up with the matching plan. Losing the salt means the commitment cannot be independently checked against that plan.
 
 PowerCircle requests the minimum base fee of **100 stroops (0.00001 XLM)** for one operation; the network may reject it if fee conditions change. Adding the data entry for the first time can increase the account's minimum reserve by **0.5 XLM**; this reserve is not spent as a fee, and subsequent updates reuse the same entry. Only Testnet is supported. This feature does not make a payment or transfer any token.
 
